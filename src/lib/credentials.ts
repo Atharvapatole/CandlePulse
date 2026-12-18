@@ -1,4 +1,4 @@
-import { Query } from "node-appwrite";
+import { Timestamp } from "firebase-admin/firestore";
 import {
   DEFAULT_WHATSAPP_TEMPLATE_PARAMS,
   decryptJson,
@@ -8,12 +8,13 @@ import {
   type TemplateParamMapping,
   type WhatsAppCredentials,
 } from "@candlepulse/core";
-import { getAppwritePublicConfig } from "./appwrite/config";
+import { getFirebaseAdminFirestore } from "./firebase/admin";
+import { FIRESTORE_COLLECTIONS } from "./firebase/auth";
 import {
   deterministicCredentialDocId,
+  timestampToIso,
   upsertSystemHealthDoc,
-} from "./appwrite/database";
-import { getAppwriteAdminServices } from "./appwrite/server";
+} from "./firebase/firestore";
 
 export interface MaskedWhatsAppSummary {
   configured: boolean;
@@ -66,37 +67,41 @@ async function fetchCredentialDoc(
   encryptedCredentials: string;
   row: CredentialMetaRow;
 } | null> {
-  const cfg = getAppwritePublicConfig();
-  const { databases } = getAppwriteAdminServices();
+  const db = getFirebaseAdminFirestore();
+  const col = db.collection(FIRESTORE_COLLECTIONS.credentials);
 
-  const queries = userId
-    ? [
-        Query.equal("provider", provider),
-        Query.equal("userId", userId),
-        Query.limit(1),
-      ]
-    : [Query.equal("provider", provider), Query.limit(1)];
+  if (userId) {
+    const docId = deterministicCredentialDocId(userId, provider);
+    const snap = await col.doc(docId).get();
+    if (!snap.exists) return null;
+    const d = snap.data() || {};
+    return {
+      connected: Boolean(d.connected),
+      encryptedCredentials: String(d.encryptedCredentials),
+      row: {
+        docId: snap.id,
+        userId: String(d.userId || userId),
+        lastVerifiedAt: timestampToIso(d.lastVerifiedAt),
+        lastSuccessDeliveryAt: timestampToIso(d.lastSuccessDeliveryAt),
+        lastError: d.lastError ? String(d.lastError) : null,
+      },
+    };
+  }
 
-  const res = await databases.listDocuments(
-    cfg.databaseId,
-    cfg.collections.credentials,
-    queries
-  );
-
-  const doc = res.documents[0];
-  if (!doc) return null;
+  const snap = await col.where("provider", "==", provider).limit(1).get();
+  if (snap.empty) return null;
+  const doc = snap.docs[0];
+  const d = doc.data() || {};
 
   return {
-    connected: Boolean(doc.connected),
-    encryptedCredentials: String(doc.encryptedCredentials),
+    connected: Boolean(d.connected),
+    encryptedCredentials: String(d.encryptedCredentials),
     row: {
-      docId: doc.$id,
-      userId: String(doc.userId),
-      lastVerifiedAt: doc.lastVerifiedAt ? String(doc.lastVerifiedAt) : null,
-      lastSuccessDeliveryAt: doc.lastSuccessDeliveryAt
-        ? String(doc.lastSuccessDeliveryAt)
-        : null,
-      lastError: doc.lastError ? String(doc.lastError) : null,
+      docId: doc.id,
+      userId: String(d.userId || ""),
+      lastVerifiedAt: timestampToIso(d.lastVerifiedAt),
+      lastSuccessDeliveryAt: timestampToIso(d.lastSuccessDeliveryAt),
+      lastError: d.lastError ? String(d.lastError) : null,
     },
   };
 }
@@ -147,47 +152,35 @@ export async function saveEncryptedWhatsAppConfig(
   userId: string,
   credentials: WhatsAppCredentials
 ): Promise<void> {
-  const cfg = getAppwritePublicConfig();
-  const { databases } = getAppwriteAdminServices();
+  const db = getFirebaseAdminFirestore();
   const encrypted = encryptJson(credentials);
   const docId = deterministicCredentialDocId(userId, "whatsapp");
-  const nowIso = new Date().toISOString();
+  const ref = db.collection(FIRESTORE_COLLECTIONS.credentials).doc(docId);
+  const now = Timestamp.now();
 
-  const payload = {
-    userId,
-    provider: "whatsapp",
-    encryptedCredentials: encrypted,
-    encryptionVersion: 1,
-    connected: false,
-    lastError: null,
-    updatedAt: nowIso,
-  };
-
-  try {
-    await databases.updateDocument(
-      cfg.databaseId,
-      cfg.collections.credentials,
-      docId,
-      payload
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    tx.set(
+      ref,
+      {
+        userId,
+        provider: "whatsapp",
+        encryptedCredentials: encrypted,
+        encryptionVersion: 1,
+        connected: false,
+        lastError: null,
+        updatedAt: now,
+        ...(snap.exists
+          ? {}
+          : {
+              lastVerifiedAt: null,
+              lastSuccessDeliveryAt: null,
+              createdAt: now,
+            }),
+      },
+      { merge: true }
     );
-  } catch (err) {
-    if ((err as { code?: number })?.code === 404) {
-      await databases.createDocument(
-        cfg.databaseId,
-        cfg.collections.credentials,
-        docId,
-        {
-          ...payload,
-          lastVerifiedAt: null,
-          lastSuccessDeliveryAt: null,
-          createdAt: nowIso,
-        },
-        [] // Strictly server-only
-      );
-    } else {
-      throw err;
-    }
-  }
+  });
 
   await upsertSystemHealthDoc({
     component: "whatsapp_api",
@@ -200,47 +193,35 @@ export async function saveEncryptedTelegramConfig(
   userId: string,
   credentials: TelegramCredentials
 ): Promise<void> {
-  const cfg = getAppwritePublicConfig();
-  const { databases } = getAppwriteAdminServices();
+  const db = getFirebaseAdminFirestore();
   const encrypted = encryptJson(credentials);
   const docId = deterministicCredentialDocId(userId, "telegram");
-  const nowIso = new Date().toISOString();
+  const ref = db.collection(FIRESTORE_COLLECTIONS.credentials).doc(docId);
+  const now = Timestamp.now();
 
-  const payload = {
-    userId,
-    provider: "telegram",
-    encryptedCredentials: encrypted,
-    encryptionVersion: 1,
-    connected: false,
-    lastError: null,
-    updatedAt: nowIso,
-  };
-
-  try {
-    await databases.updateDocument(
-      cfg.databaseId,
-      cfg.collections.credentials,
-      docId,
-      payload
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    tx.set(
+      ref,
+      {
+        userId,
+        provider: "telegram",
+        encryptedCredentials: encrypted,
+        encryptionVersion: 1,
+        connected: false,
+        lastError: null,
+        updatedAt: now,
+        ...(snap.exists
+          ? {}
+          : {
+              lastVerifiedAt: null,
+              lastSuccessDeliveryAt: null,
+              createdAt: now,
+            }),
+      },
+      { merge: true }
     );
-  } catch (err) {
-    if ((err as { code?: number })?.code === 404) {
-      await databases.createDocument(
-        cfg.databaseId,
-        cfg.collections.credentials,
-        docId,
-        {
-          ...payload,
-          lastVerifiedAt: null,
-          lastSuccessDeliveryAt: null,
-          createdAt: nowIso,
-        },
-        [] // Strictly server-only
-      );
-    } else {
-      throw err;
-    }
-  }
+  });
 
   await upsertSystemHealthDoc({
     component: "telegram_api",
@@ -257,49 +238,39 @@ export async function updateCredentialVerificationState(params: {
   lastSuccessDeliveryAt?: string;
   lastError: string | null;
 }): Promise<void> {
-  const cfg = getAppwritePublicConfig();
-  const { databases } = getAppwriteAdminServices();
+  const db = getFirebaseAdminFirestore();
   const docId = deterministicCredentialDocId(params.userId, params.provider);
+  const ref = db.collection(FIRESTORE_COLLECTIONS.credentials).doc(docId);
 
   const updateData: Record<string, unknown> = {
     connected: params.connected,
     lastError: params.lastError,
-    updatedAt: new Date().toISOString(),
+    updatedAt: Timestamp.now(),
   };
   if (params.lastVerifiedAt !== undefined) {
-    updateData.lastVerifiedAt = params.lastVerifiedAt;
+    updateData.lastVerifiedAt = Timestamp.fromDate(
+      new Date(params.lastVerifiedAt)
+    );
   }
   if (params.lastSuccessDeliveryAt !== undefined) {
-    updateData.lastSuccessDeliveryAt = params.lastSuccessDeliveryAt;
+    updateData.lastSuccessDeliveryAt = Timestamp.fromDate(
+      new Date(params.lastSuccessDeliveryAt)
+    );
   }
 
-  await databases.updateDocument(
-    cfg.databaseId,
-    cfg.collections.credentials,
-    docId,
-    updateData
-  );
+  await ref.set(updateData, { merge: true });
 }
 
 export async function deleteEncryptedConfig(
   userId: string,
   provider: "whatsapp" | "telegram"
 ): Promise<void> {
-  const cfg = getAppwritePublicConfig();
-  const { databases } = getAppwriteAdminServices();
+  const db = getFirebaseAdminFirestore();
   const docId = deterministicCredentialDocId(userId, provider);
-
-  try {
-    await databases.deleteDocument(
-      cfg.databaseId,
-      cfg.collections.credentials,
-      docId
-    );
-  } catch (err) {
-    if ((err as { code?: number })?.code !== 404) {
-      throw err;
-    }
-  }
+  await db
+    .collection(FIRESTORE_COLLECTIONS.credentials)
+    .doc(docId)
+    .delete();
 }
 
 export function buildMaskedWhatsAppSummary(

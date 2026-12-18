@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { Query } from "node-appwrite";
+import { Timestamp } from "firebase-admin/firestore";
 import {
   formatTelegramAlertMessage,
   sendTelegramMessage,
@@ -9,13 +9,17 @@ import {
   type DeliveryStatus,
   type SignalDirection,
 } from "@candlepulse/core";
-import { getAppwritePublicConfig } from "./appwrite/config";
+import {
+  getAppPublicUrl,
+  getFirebaseAdminFirestore,
+} from "./firebase/admin";
+import { FIRESTORE_COLLECTIONS } from "./firebase/auth";
 import {
   createDeliveryIfAbsent,
   deterministicWebhookDocId,
   getAgentSettingsForUser,
-} from "./appwrite/database";
-import { getAppwriteAdminServices } from "./appwrite/server";
+  timestampToIso,
+} from "./firebase/firestore";
 import {
   getDecryptedTelegramConfig,
   updateCredentialVerificationState,
@@ -113,8 +117,7 @@ export async function processMetaWebhookPost(params: {
     return { status: 400, body: { error: "Invalid JSON payload" } };
   }
 
-  const cfg = getAppwritePublicConfig();
-  const { databases } = getAppwriteAdminServices();
+  const db = getFirebaseAdminFirestore();
   const payloadHash = sha256Hex(params.rawBody);
   const statuses = extractMetaStatuses(parsedPayload);
 
@@ -124,24 +127,21 @@ export async function processMetaWebhookPost(params: {
       : `payload:${payloadHash}`;
 
   const webhookDocId = deterministicWebhookDocId("meta_whatsapp", externalEventId);
+  const webhookRef = db
+    .collection(FIRESTORE_COLLECTIONS.webhookEvents)
+    .doc(webhookDocId);
 
-  // Atomic webhook deduplication via deterministic document ID
   try {
-    await databases.createDocument(
-      cfg.databaseId,
-      cfg.collections.webhookEvents,
-      webhookDocId,
-      {
-        provider: "meta_whatsapp",
-        externalEventId: externalEventId.slice(0, 255),
-        payloadHash,
-        processed: false,
-        receivedAt: new Date().toISOString(),
-      },
-      []
-    );
+    await webhookRef.create({
+      provider: "meta_whatsapp",
+      externalEventId: externalEventId.slice(0, 255),
+      payloadHash,
+      processed: false,
+      receivedAt: Timestamp.now(),
+    });
   } catch (err) {
-    if ((err as { code?: number })?.code === 409) {
+    const code = (err as { code?: number | string })?.code;
+    if (code === 6 || code === "already-exists") {
       return { status: 200, body: { ok: true, deduplicated: true } };
     }
     throw err;
@@ -153,38 +153,37 @@ export async function processMetaWebhookPost(params: {
   for (const st of statuses) {
     const mappedStatus = mapMetaStatusToDeliveryStatus(st.status);
     const errDetail = st.errors?.[0];
-    const errorCode = errDetail?.code !== undefined ? String(errDetail.code) : null;
+    const errorCode =
+      errDetail?.code !== undefined ? String(errDetail.code) : null;
     const errorMsg = errDetail?.message || errDetail?.title || null;
 
-    const deliveryRes = await databases.listDocuments(
-      cfg.databaseId,
-      cfg.collections.deliveries,
-      [
-        Query.equal("providerMessageId", st.id),
-        Query.equal("channel", "whatsapp"),
-        Query.limit(1),
-      ]
-    );
+    const deliverySnap = await db
+      .collection(FIRESTORE_COLLECTIONS.deliveries)
+      .where("providerMessageId", "==", st.id)
+      .where("channel", "==", "whatsapp")
+      .limit(1)
+      .get();
 
-    const delivery = deliveryRes.documents[0];
-    if (!delivery) continue;
+    if (deliverySnap.empty) continue;
+    const deliveryDoc = deliverySnap.docs[0];
+    const deliveryData = deliveryDoc.data() || {};
 
-    await databases.updateDocument(
-      cfg.databaseId,
-      cfg.collections.deliveries,
-      delivery.$id,
-      {
-        status: mappedStatus,
-        errorCode,
-        lastError: errorMsg,
-        updatedAt: new Date().toISOString(),
-      }
-    );
+    await deliveryDoc.ref.update({
+      status: mappedStatus,
+      errorCode,
+      lastError: errorMsg,
+      updatedAt: Timestamp.now(),
+    });
 
     updatedCount += 1;
-    const deliveryOwner = String(delivery.userId || params.ownerUserId || "");
+    const deliveryOwner = String(
+      deliveryData.userId || params.ownerUserId || ""
+    );
 
-    if ((mappedStatus === "delivered" || mappedStatus === "read") && deliveryOwner) {
+    if (
+      (mappedStatus === "delivered" || mappedStatus === "read") &&
+      deliveryOwner
+    ) {
       await updateCredentialVerificationState({
         userId: deliveryOwner,
         provider: "whatsapp",
@@ -196,7 +195,7 @@ export async function processMetaWebhookPost(params: {
 
     if (mappedStatus === "failed") {
       const triggered = await triggerTelegramFallbackFromWebhook(
-        String(delivery.alertId),
+        String(deliveryData.alertId),
         deliveryOwner,
         errorMsg || "Meta webhook reported WhatsApp delivery failure"
       );
@@ -204,12 +203,7 @@ export async function processMetaWebhookPost(params: {
     }
   }
 
-  await databases.updateDocument(
-    cfg.databaseId,
-    cfg.collections.webhookEvents,
-    webhookDocId,
-    { processed: true }
-  );
+  await webhookRef.update({ processed: true });
 
   return {
     status: 200,
@@ -226,8 +220,7 @@ async function triggerTelegramFallbackFromWebhook(
   ownerUserId: string,
   reason: string
 ): Promise<boolean> {
-  const cfg = getAppwritePublicConfig();
-  const { databases } = getAppwriteAdminServices();
+  const db = getFirebaseAdminFirestore();
 
   const { settings } = await getAgentSettingsForUser(ownerUserId || undefined);
   if (!settings.telegramEnabled) {
@@ -244,44 +237,48 @@ async function triggerTelegramFallbackFromWebhook(
 
   if (!created) return false;
 
-  const alert = await databases
-    .getDocument(cfg.databaseId, cfg.collections.alerts, alertId)
-    .catch(() => null);
+  const alertSnap = await db
+    .collection(FIRESTORE_COLLECTIONS.alerts)
+    .doc(alertId)
+    .get();
+  const { credentials } = await getDecryptedTelegramConfig(
+    ownerUserId || undefined
+  );
+  if (!alertSnap.exists || !credentials) return true;
 
-  const { credentials } = await getDecryptedTelegramConfig(ownerUserId || undefined);
-  if (!alert || !credentials) return true;
+  const a = alertSnap.data() || {};
+  const candleOpenIso = timestampToIso(a.candleOpenTime) || new Date().toISOString();
+  const eventIso = timestampToIso(a.eventTime) || new Date().toISOString();
 
   const signal: BreakoutSignal = {
-    eventKey: String(alert.eventKey),
-    symbol: String(alert.symbol),
-    exchange: String(alert.exchange),
-    timeframe: String(alert.timeframe),
-    signal: alert.signal as SignalDirection,
-    price: Number(alert.price),
-    previousHigh: Number(alert.previousHigh),
-    previousLow: Number(alert.previousLow),
-    candleOpenTime: new Date(String(alert.candleOpenTime)).getTime(),
+    eventKey: String(a.eventKey),
+    symbol: String(a.symbol),
+    exchange: String(a.exchange),
+    timeframe: String(a.timeframe),
+    signal: a.signal as SignalDirection,
+    price: Number(a.price),
+    previousHigh: Number(a.previousHigh),
+    previousLow: Number(a.previousLow),
+    candleOpenTime: new Date(candleOpenIso).getTime(),
     referenceCandleOpenTime:
-      new Date(String(alert.candleOpenTime)).getTime() - 3_600_000,
-    eventTime: new Date(String(alert.eventTime)).getTime(),
+      new Date(candleOpenIso).getTime() - 3_600_000,
+    eventTime: new Date(eventIso).getTime(),
   };
 
-  const text = formatTelegramAlertMessage(signal, cfg.appUrl, reason);
+  const text = formatTelegramAlertMessage(signal, getAppPublicUrl(), reason);
   const res = await sendTelegramMessage({ credentials, text });
 
-  await databases.updateDocument(
-    cfg.databaseId,
-    cfg.collections.deliveries,
-    deliveryId,
-    {
+  await db
+    .collection(FIRESTORE_COLLECTIONS.deliveries)
+    .doc(deliveryId)
+    .update({
       status: res.ok ? "sent" : "failed",
       attemptCount: 1,
       providerMessageId: res.providerMessageId ?? null,
       errorCode: res.errorCode ?? null,
       lastError: res.errorMessage ?? null,
-      updatedAt: new Date().toISOString(),
-    }
-  );
+      updatedAt: Timestamp.now(),
+    });
 
   return true;
 }

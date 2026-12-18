@@ -11,7 +11,7 @@ import {
   Server,
   Wifi,
 } from "lucide-react";
-import { subscribeToDashboardRealtime } from "@/lib/appwrite/realtime";
+import { subscribeToDashboardRealtime } from "@/lib/firebase/realtime";
 import { DashboardHeader } from "@/components/dashboard/Header";
 import type { DashboardMarketPayload } from "@/components/dashboard/types";
 import { Badge } from "@/components/ui/badge";
@@ -44,9 +44,9 @@ const COMPONENT_META: Record<
     subtitle: "Persistent Node.js candle & breakout engine",
     icon: Activity,
   },
-  appwrite_db: {
-    title: "Appwrite Databases & Realtime",
-    subtitle: "Primary document store, permissions & realtime broadcast",
+  firestore_db: {
+    title: "Cloud Firestore & Realtime",
+    subtitle: "Primary NoSQL database, Security Rules & snapshot listeners",
     icon: Database,
   },
   whatsapp_api: {
@@ -106,7 +106,7 @@ export function HealthClient({
   const order = [
     "binance_ws",
     "market_worker",
-    "appwrite_db",
+    "firestore_db",
     "whatsapp_api",
     "telegram_api",
     "dashboard_backend",

@@ -1,11 +1,11 @@
 import { redirect } from "next/navigation";
 import { evaluateTradingSchedule } from "@candlepulse/core";
-import { getAuthenticatedContext } from "@/lib/appwrite/auth";
-import { getAppwritePublicConfig } from "@/lib/appwrite/config";
+import { getAppPublicUrl } from "@/lib/firebase/admin";
+import { getAuthenticatedContext } from "@/lib/firebase/auth";
 import {
   getAgentSettingsForUser,
   listSystemHealthDocs,
-} from "@/lib/appwrite/database";
+} from "@/lib/firebase/firestore";
 import {
   buildMaskedTelegramSummary,
   buildMaskedWhatsAppSummary,
@@ -21,15 +21,6 @@ import type {
 export const dynamic = "force-dynamic";
 
 const WORKER_HEARTBEAT_STALE_MS = 45_000;
-
-function safeParseMetadata(raw: string | null | undefined): Record<string, unknown> {
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
 
 export default async function SettingsPage() {
   const ctx = await getAuthenticatedContext();
@@ -49,7 +40,6 @@ export default async function SettingsPage() {
 
   const schedule = evaluateTradingSchedule(nowMs, settings);
   const normalizedHealth: SystemHealthRow[] = healthDocs.map((doc) => {
-    const metadata = safeParseMetadata(doc.metadataJson);
     let effectiveStatus = doc.status;
     let isStale = false;
 
@@ -62,7 +52,7 @@ export default async function SettingsPage() {
     }
 
     return {
-      id: doc.$id,
+      id: doc.id,
       component: doc.component,
       status: doc.status,
       effective_status: effectiveStatus,
@@ -70,7 +60,7 @@ export default async function SettingsPage() {
       last_heartbeat: doc.lastHeartbeat,
       last_success_at: doc.lastSuccessAt,
       last_error: doc.lastError,
-      metadata,
+      metadata: doc.metadata,
       updated_at: doc.updatedAt,
     };
   });
@@ -91,7 +81,7 @@ export default async function SettingsPage() {
     serverTimeMs: nowMs,
   };
 
-  const publicUrl = getAppwritePublicConfig().appUrl;
+  const publicUrl = getAppPublicUrl();
 
   return (
     <SettingsClient

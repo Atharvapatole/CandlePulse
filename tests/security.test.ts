@@ -12,57 +12,71 @@ import {
 } from "../src/lib/credentials";
 
 const mockCookieGet = vi.fn();
-const mockAccountGet = vi.fn();
-const mockDatabasesGetDocument = vi.fn();
-const mockDatabasesListDocuments = vi.fn();
+const mockHeadersGet = vi.fn();
+const mockVerifySessionCookie = vi.fn();
+const mockVerifyIdToken = vi.fn();
+const mockSetCustomUserClaims = vi.fn(async () => {});
+const mockRunTransaction = vi.fn();
 
 vi.mock("next/headers", () => ({
   cookies: vi.fn(async () => ({
     get: mockCookieGet,
   })),
-}));
-
-vi.mock("../src/lib/appwrite/server", () => ({
-  createAppwriteSessionClient: vi.fn(() => ({
-    account: {
-      get: mockAccountGet,
-    },
-  })),
-  getAppwriteAdminServices: vi.fn(() => ({
-    databases: {
-      getDocument: mockDatabasesGetDocument,
-      listDocuments: mockDatabasesListDocuments,
-      createDocument: vi.fn(),
-    },
+  headers: vi.fn(async () => ({
+    get: mockHeadersGet,
   })),
 }));
 
-describe("Security, Encryption, Masking & Appwrite RBAC (Tests 37–41)", () => {
+vi.mock("../src/lib/firebase/admin", () => ({
+  getFirebaseAdminAuth: vi.fn(() => ({
+    verifySessionCookie: mockVerifySessionCookie,
+    verifyIdToken: mockVerifyIdToken,
+    setCustomUserClaims: mockSetCustomUserClaims,
+  })),
+  getFirebaseAdminFirestore: vi.fn(() => ({
+    collection: vi.fn(() => ({
+      doc: vi.fn((id: string) => ({ id })),
+      where: vi.fn(() => ({ limit: vi.fn(() => ({})) })),
+    })),
+    runTransaction: mockRunTransaction,
+  })),
+  getAppPublicUrl: vi.fn(() => "https://candlepulse.example.com"),
+}));
+
+describe("Security, Encryption, Masking & Firebase RBAC (Tests 37–41)", () => {
   it("37 & 38. Unauthenticated and non-admin callers are rejected from admin endpoints", async () => {
     const { GET: getWaCreds } = await import(
       "../src/app/api/admin/credentials/whatsapp/route"
     );
 
-    // 37. Unauthenticated caller (no Appwrite session cookie) -> 401
+    // 37. Unauthenticated caller (no Firebase session cookie and no Bearer token) -> 401
     mockCookieGet.mockReturnValueOnce(undefined);
+    mockHeadersGet.mockReturnValueOnce(null);
     const resUnauth = await getWaCreds();
     expect(resUnauth.status).toBe(401);
 
-    // 38. Authenticated viewer (non-admin Appwrite user) -> 403
-    mockCookieGet.mockReturnValueOnce({ value: "valid-appwrite-session-secret" });
-    mockAccountGet.mockResolvedValueOnce({
-      $id: "viewer-1",
-      email: "viewer@candlepulse.io",
-      name: "Viewer",
-      labels: [],
-    });
-    mockDatabasesGetDocument.mockResolvedValueOnce({
-      $id: "viewer-1",
-      userId: "viewer-1",
+    // 38. Authenticated viewer (non-admin Firebase user) -> 403
+    mockCookieGet.mockReturnValueOnce({ value: "valid-firebase-session-cookie" });
+    mockVerifySessionCookie.mockResolvedValueOnce({
+      uid: "viewer-1",
       email: "viewer@candlepulse.io",
       name: "Viewer",
       role: "viewer",
     });
+    mockRunTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        get: vi.fn(async () => ({
+          exists: true,
+          data: () => ({
+            uid: "viewer-1",
+            email: "viewer@candlepulse.io",
+            name: "Viewer",
+            role: "viewer",
+          }),
+        })),
+        set: vi.fn(),
+      })
+    );
 
     const resForbidden = await getWaCreds();
     expect(resForbidden.status).toBe(403);

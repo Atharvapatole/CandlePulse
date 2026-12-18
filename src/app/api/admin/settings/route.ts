@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { agentSettingsUpdateSchema } from "@candlepulse/core";
-import { requireAdmin, requireUser, writeAuditLog } from "@/lib/appwrite/auth";
+import { requireAdmin, requireUser, writeAuditLog } from "@/lib/firebase/auth";
 import {
   getAgentSettingsForUser,
   upsertAgentSettingsForUser,
-} from "@/lib/appwrite/database";
+} from "@/lib/firebase/firestore";
 
 export const dynamic = "force-dynamic";
 

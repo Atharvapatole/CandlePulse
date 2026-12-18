@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/appwrite/auth";
+import { requireAdmin } from "@/lib/firebase/auth";
 import {
   buildMaskedTelegramSummary,
   buildMaskedWhatsAppSummary,

@@ -1,10 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE_NAME } from "@/lib/appwrite/config";
+
+const FIREBASE_SESSION_COOKIE = "cp_firebase_session";
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Never intercept public webhooks, health check, auth endpoints, or static assets
   if (
     pathname.startsWith("/api/webhooks/") ||
     pathname.startsWith("/api/auth/") ||
@@ -15,13 +15,15 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const endpoint = process.env.NEXT_PUBLIC_APPWRITE_ENDPOINT;
-  const projectId = process.env.NEXT_PUBLIC_APPWRITE_PROJECT_ID;
-  if (!endpoint || !projectId) {
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
+  if (!apiKey || !projectId) {
     return NextResponse.next();
   }
 
-  const hasSessionCookie = Boolean(request.cookies.get(SESSION_COOKIE_NAME)?.value);
+  const hasSessionCookie = Boolean(
+    request.cookies.get(FIREBASE_SESSION_COOKIE)?.value
+  );
   const isAuthPage = pathname === "/login" || pathname === "/reset-password";
   const isApiRoute = pathname.startsWith("/api/");
 

@@ -2,8 +2,14 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import {
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from "firebase/auth";
 import { Activity, KeyRound, Lock, Mail, ShieldCheck, User } from "lucide-react";
-import { getAppwriteBrowserAccount } from "@/lib/appwrite/client";
+import { getFirebaseClientAuth } from "@/lib/firebase/client";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -24,13 +30,18 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  async function syncBrowserRealtimeSession(userEmail: string, userPassword: string) {
-    try {
-      const account = getAppwriteBrowserAccount();
-      await account.deleteSession("current").catch(() => {});
-      await account.createEmailPasswordSession(userEmail, userPassword);
-    } catch {
-      // Non-fatal: SSR API cookie still authenticates all API calls and polling
+  async function exchangeServerSession(idToken: string, displayName?: string) {
+    const res = await fetch("/api/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        idToken,
+        ...(displayName ? { name: displayName } : {}),
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json.error || "Failed to establish server session");
     }
   }
 
@@ -41,48 +52,52 @@ export default function LoginPage() {
     setInfo(null);
 
     try {
+      const auth = getFirebaseClientAuth();
+
       if (mode === "reset") {
-        const res = await fetch("/api/auth/password-reset", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email }),
-        });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || "Password reset failed");
+        await sendPasswordResetEmail(auth, email.trim());
         setInfo(
-          json.message ||
-            "Password recovery link sent if an account exists for that email."
+          "If an account exists for that email, a Firebase password reset link has been sent."
         );
         return;
       }
 
       if (mode === "signin") {
-        const res = await fetch("/api/auth/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, password }),
-        });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || "Sign in failed");
-
-        await syncBrowserRealtimeSession(email, password);
+        const cred = await signInWithEmailAndPassword(
+          auth,
+          email.trim(),
+          password
+        );
+        const idToken = await cred.user.getIdToken(true);
+        await exchangeServerSession(idToken);
         router.push("/");
         router.refresh();
       } else {
-        const res = await fetch("/api/auth/register", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, password, name: name.trim() || undefined }),
-        });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || "Registration failed");
-
-        await syncBrowserRealtimeSession(email, password);
+        const cred = await createUserWithEmailAndPassword(
+          auth,
+          email.trim(),
+          password
+        );
+        const displayName = name.trim();
+        if (displayName) {
+          await updateProfile(cred.user, { displayName }).catch(() => {});
+        }
+        const idToken = await cred.user.getIdToken(true);
+        await exchangeServerSession(idToken, displayName || undefined);
         router.push("/");
         router.refresh();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed");
+      const code = (err as { code?: string })?.code;
+      if (code === "auth/invalid-credential" || code === "auth/user-not-found") {
+        setError(
+          "Invalid email or password. If you migrated from a previous account system, create a Firebase account with your email first."
+        );
+      } else if (code === "auth/email-already-in-use") {
+        setError("An account with this email already exists. Sign in or reset password.");
+      } else {
+        setError(err instanceof Error ? err.message : "Authentication failed");
+      }
     } finally {
       setLoading(false);
     }
@@ -110,15 +125,15 @@ export default function LoginPage() {
             {mode === "signin"
               ? "Administrator Sign In"
               : mode === "signup"
-                ? "Create Appwrite Account"
+                ? "Create Firebase Account"
                 : "Reset Password"}
           </CardTitle>
           <CardDescription>
             {mode === "signin"
-              ? "Authenticate with Appwrite Auth to access live monitoring and encrypted integration settings."
+              ? "Authenticate with Firebase Auth to access live monitoring and encrypted integration settings."
               : mode === "signup"
                 ? "The first registered user in a fresh CandlePulse instance is assigned the admin role."
-                : "Enter your email to receive an Appwrite password recovery link."}
+                : "Enter your email to receive a Firebase password reset link."}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -189,12 +204,12 @@ export default function LoginPage() {
 
             <Button type="submit" className="w-full" disabled={loading}>
               {loading
-                ? "Processing..."
+                ? "Authenticating..."
                 : mode === "signin"
                   ? "Sign In to Terminal"
                   : mode === "signup"
                     ? "Register Account"
-                    : "Send Recovery Link"}
+                    : "Send Reset Link"}
             </Button>
           </form>
 

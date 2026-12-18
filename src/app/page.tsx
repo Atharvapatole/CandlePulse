@@ -1,18 +1,17 @@
 import { redirect } from "next/navigation";
+import { Timestamp } from "firebase-admin/firestore";
 import { DateTime } from "luxon";
-import { Query } from "node-appwrite";
 import { evaluateTradingSchedule } from "@candlepulse/core";
+import { getFirebaseAdminFirestore } from "@/lib/firebase/admin";
 import {
+  FIRESTORE_COLLECTIONS,
   getAuthenticatedContext,
-  isDatabaseOrCollectionMissingError,
-} from "@/lib/appwrite/auth";
-import { getAppwritePublicConfig } from "@/lib/appwrite/config";
+} from "@/lib/firebase/auth";
 import {
   getAgentSettingsForUser,
   listSystemHealthDocs,
   listUserAlertsWithDeliveries,
-} from "@/lib/appwrite/database";
-import { getAppwriteAdminServices } from "@/lib/appwrite/server";
+} from "@/lib/firebase/firestore";
 import { TerminalClient } from "@/components/dashboard/TerminalClient";
 import type {
   AlertRow,
@@ -25,130 +24,72 @@ export const dynamic = "force-dynamic";
 
 const WORKER_HEARTBEAT_STALE_MS = 45_000;
 
-function safeParseMetadata(raw: string | null | undefined): Record<string, unknown> {
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
-
-async function safeCount(
-  fn: () => Promise<{ total: number }>,
-  warnings: string[]
-): Promise<number> {
-  try {
-    const res = await fn();
-    return res.total;
-  } catch (err) {
-    if (isDatabaseOrCollectionMissingError(err)) {
-      if (err instanceof Error) warnings.push(err.message);
-      return 0;
-    }
-    throw err;
-  }
-}
-
 export default async function DashboardPage() {
   const ctx = await getAuthenticatedContext();
   if (!ctx) {
     redirect("/login");
   }
 
-  const cfg = getAppwritePublicConfig();
-  const { databases } = getAppwriteAdminServices();
+  const db = getFirebaseAdminFirestore();
   const nowMs = Date.now();
-  const istStartOfDay =
-    DateTime.now().setZone("Asia/Kolkata").startOf("day").toUTC().toISO() ??
-    new Date().toISOString();
+  const istStartTs = Timestamp.fromDate(
+    DateTime.now().setZone("Asia/Kolkata").startOf("day").toUTC().toJSDate()
+  );
 
-  const dbWarnings: string[] = [];
-  if (ctx.dbWarning) dbWarnings.push(ctx.dbWarning);
+  const alertsCol = db.collection(FIRESTORE_COLLECTIONS.alerts);
+  const delCol = db.collection(FIRESTORE_COLLECTIONS.deliveries);
 
   const [
-    settingsResult,
+    { settings },
     healthDocs,
     alertDocs,
-    todayBuyTotal,
-    todaySellTotal,
-    totalAlertsTotal,
-    waDeliveredTotal,
-    tgFallbackTotal,
-    failedTotal,
+    todayBuySnap,
+    todaySellSnap,
+    totalAlertsSnap,
+    waDeliveredSnap,
+    tgFallbackSnap,
+    failedSnap,
   ] = await Promise.all([
     getAgentSettingsForUser(ctx.userId),
     listSystemHealthDocs(),
     listUserAlertsWithDeliveries({
       userId: ctx.userId,
-      role: ctx.role,
       limit: 50,
     }),
-    safeCount(
-      () =>
-        databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
-          Query.equal("userId", ctx.userId),
-          Query.equal("signal", "BUY"),
-          Query.greaterThanEqual("eventTime", istStartOfDay),
-          Query.limit(1),
-        ]),
-      dbWarnings
-    ),
-    safeCount(
-      () =>
-        databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
-          Query.equal("userId", ctx.userId),
-          Query.equal("signal", "SELL"),
-          Query.greaterThanEqual("eventTime", istStartOfDay),
-          Query.limit(1),
-        ]),
-      dbWarnings
-    ),
-    safeCount(
-      () =>
-        databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
-          Query.equal("userId", ctx.userId),
-          Query.limit(1),
-        ]),
-      dbWarnings
-    ),
-    safeCount(
-      () =>
-        databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
-          Query.equal("userId", ctx.userId),
-          Query.equal("channel", "whatsapp"),
-          Query.equal("status", ["api_accepted", "sent", "delivered", "read"]),
-          Query.limit(1),
-        ]),
-      dbWarnings
-    ),
-    safeCount(
-      () =>
-        databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
-          Query.equal("userId", ctx.userId),
-          Query.equal("channel", "telegram"),
-          Query.equal("isFallback", true),
-          Query.limit(1),
-        ]),
-      dbWarnings
-    ),
-    safeCount(
-      () =>
-        databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
-          Query.equal("userId", ctx.userId),
-          Query.equal("status", ["failed", "unknown"]),
-          Query.limit(1),
-        ]),
-      dbWarnings
-    ),
+    alertsCol
+      .where("userId", "==", ctx.userId)
+      .where("signal", "==", "BUY")
+      .where("eventTime", ">=", istStartTs)
+      .count()
+      .get(),
+    alertsCol
+      .where("userId", "==", ctx.userId)
+      .where("signal", "==", "SELL")
+      .where("eventTime", ">=", istStartTs)
+      .count()
+      .get(),
+    alertsCol.where("userId", "==", ctx.userId).count().get(),
+    delCol
+      .where("userId", "==", ctx.userId)
+      .where("channel", "==", "whatsapp")
+      .where("status", "in", ["api_accepted", "sent", "delivered", "read"])
+      .count()
+      .get(),
+    delCol
+      .where("userId", "==", ctx.userId)
+      .where("channel", "==", "telegram")
+      .where("isFallback", "==", true)
+      .count()
+      .get(),
+    delCol
+      .where("userId", "==", ctx.userId)
+      .where("status", "in", ["failed", "unknown"])
+      .count()
+      .get(),
   ]);
-
-  const { settings, dbWarning: settingsWarning } = settingsResult;
-  if (settingsWarning) dbWarnings.push(settingsWarning);
 
   const schedule = evaluateTradingSchedule(nowMs, settings);
   const normalizedHealth: SystemHealthRow[] = healthDocs.map((doc) => {
-    const metadata = safeParseMetadata(doc.metadataJson);
     let effectiveStatus = doc.status;
     let isStale = false;
 
@@ -161,7 +102,7 @@ export default async function DashboardPage() {
     }
 
     return {
-      id: doc.$id,
+      id: doc.id,
       component: doc.component,
       status: doc.status,
       effective_status: effectiveStatus,
@@ -169,7 +110,7 @@ export default async function DashboardPage() {
       last_heartbeat: doc.lastHeartbeat,
       last_success_at: doc.lastSuccessAt,
       last_error: doc.lastError,
-      metadata,
+      metadata: doc.metadata,
       updated_at: doc.updatedAt,
     };
   });
@@ -191,7 +132,7 @@ export default async function DashboardPage() {
   };
 
   const initialAlerts: AlertRow[] = alertDocs.map((a) => ({
-    id: a.$id,
+    id: a.id,
     event_key: a.eventKey,
     symbol: a.symbol,
     exchange: a.exchange,
@@ -204,7 +145,7 @@ export default async function DashboardPage() {
     event_time: a.eventTime,
     created_at: a.createdAt,
     deliveries: a.deliveries.map((d) => ({
-      id: d.$id,
+      id: d.id,
       alert_id: d.alertId,
       channel: d.channel,
       provider_message_id: d.providerMessageId,
@@ -221,22 +162,22 @@ export default async function DashboardPage() {
   }));
 
   const initialStats: DashboardStatisticsPayload = {
-    todayBuySignals: todayBuyTotal,
-    todaySellSignals: todaySellTotal,
-    totalAlerts: totalAlertsTotal,
-    whatsappDelivered: waDeliveredTotal,
-    telegramFallbackCount: tgFallbackTotal,
-    failedDeliveriesCount: failedTotal,
+    todayBuySignals: todayBuySnap.data().count,
+    todaySellSignals: todaySellSnap.data().count,
+    totalAlerts: totalAlertsSnap.data().count,
+    whatsappDelivered: waDeliveredSnap.data().count,
+    telegramFallbackCount: tgFallbackSnap.data().count,
+    failedDeliveriesCount: failedSnap.data().count,
   };
 
   return (
     <TerminalClient
+      userId={ctx.userId}
       userEmail={ctx.email}
       userRole={ctx.role}
       initialMarket={initialMarket}
       initialAlerts={initialAlerts}
       initialStats={initialStats}
-      databaseWarning={dbWarnings[0] ?? null}
     />
   );
 }

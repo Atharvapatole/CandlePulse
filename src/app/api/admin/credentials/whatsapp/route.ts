@@ -3,8 +3,8 @@ import {
   DEFAULT_WHATSAPP_TEMPLATE_PARAMS,
   whatsappCredentialsSchema,
 } from "@candlepulse/core";
-import { requireAdmin, writeAuditLog } from "@/lib/appwrite/auth";
-import { upsertSystemHealthDoc } from "@/lib/appwrite/database";
+import { requireAdmin, writeAuditLog } from "@/lib/firebase/auth";
+import { upsertSystemHealthDoc } from "@/lib/firebase/firestore";
 import {
   buildMaskedWhatsAppSummary,
   deleteEncryptedConfig,

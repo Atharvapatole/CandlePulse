@@ -15,7 +15,8 @@ import {
   Settings,
   User,
 } from "lucide-react";
-import { getAppwriteBrowserAccount } from "@/lib/appwrite/client";
+import { signOut } from "firebase/auth";
+import { getFirebaseClientAuth } from "@/lib/firebase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -56,7 +57,7 @@ export function DashboardHeader({
   async function handleSignOut() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
-      await getAppwriteBrowserAccount().deleteSession("current").catch(() => {});
+      await signOut(getFirebaseClientAuth()).catch(() => {});
     } finally {
       router.push("/login");
       router.refresh();

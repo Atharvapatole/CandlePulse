@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { telegramCredentialsSchema } from "@candlepulse/core";
-import { requireAdmin, writeAuditLog } from "@/lib/appwrite/auth";
-import { upsertSystemHealthDoc } from "@/lib/appwrite/database";
+import { requireAdmin, writeAuditLog } from "@/lib/firebase/auth";
+import { upsertSystemHealthDoc } from "@/lib/firebase/firestore";
 import {
   buildMaskedTelegramSummary,
   deleteEncryptedConfig,

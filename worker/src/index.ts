@@ -24,15 +24,15 @@ function log(level: "info" | "warn" | "error", message: string, meta?: unknown):
 }
 
 async function main(): Promise<void> {
-  const endpoint =
-    process.env.NEXT_PUBLIC_APPWRITE_ENDPOINT?.trim() ||
-    "https://cloud.appwrite.io/v1";
-  const projectId = process.env.NEXT_PUBLIC_APPWRITE_PROJECT_ID?.trim();
-  const apiKey = process.env.APPWRITE_API_KEY?.trim();
+  const projectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim();
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.trim();
 
-  if (!projectId || !apiKey) {
+  if (!projectId || !clientEmail || !privateKey) {
     throw new Error(
-      "Missing NEXT_PUBLIC_APPWRITE_PROJECT_ID or APPWRITE_API_KEY environment variables"
+      "Missing FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, or FIREBASE_PRIVATE_KEY environment variables"
     );
   }
 
@@ -50,7 +50,7 @@ async function main(): Promise<void> {
   const staleThresholdMs = Number(process.env.STALE_DATA_THRESHOLD_MS || 60_000);
   const healthPort = Number(process.env.WORKER_HTTP_PORT || 8080);
 
-  const db = new WorkerDatabase(endpoint, projectId, apiKey);
+  const db = new WorkerDatabase(projectId, clientEmail, privateKey);
   const initialSettings = await db.loadAgentSettings();
   const dispatcher = new WorkerNotificationDispatcher(db, dashboardUrl, log);
   const processor = new AlertProcessor(

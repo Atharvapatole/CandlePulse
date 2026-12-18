@@ -6,9 +6,9 @@ import {
   testTelegramConnection,
   type BreakoutSignal,
 } from "@candlepulse/core";
-import { requireAdmin, writeAuditLog } from "@/lib/appwrite/auth";
-import { getAppwritePublicConfig } from "@/lib/appwrite/config";
-import { upsertSystemHealthDoc } from "@/lib/appwrite/database";
+import { getAppPublicUrl } from "@/lib/firebase/admin";
+import { requireAdmin, writeAuditLog } from "@/lib/firebase/auth";
+import { upsertSystemHealthDoc } from "@/lib/firebase/firestore";
 import {
   getDecryptedTelegramConfig,
   updateCredentialVerificationState,
@@ -94,8 +94,7 @@ export async function POST(request: Request): Promise<Response> {
     eventTime: nowMs,
   };
 
-  const dashboardUrl = getAppwritePublicConfig().appUrl;
-  const text = `${formatTelegramAlertMessage(sampleSignal, dashboardUrl)}\n\n<i>[TEST ALERT from CandlePulse Settings]</i>`;
+  const text = `${formatTelegramAlertMessage(sampleSignal, getAppPublicUrl())}\n\n<i>[TEST ALERT from CandlePulse Settings]</i>`;
   const sendRes = await sendTelegramMessage({ credentials, text });
 
   await updateCredentialVerificationState({

@@ -3,7 +3,9 @@
 import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { confirmPasswordReset } from "firebase/auth";
 import { Activity, Lock } from "lucide-react";
+import { getFirebaseClientAuth } from "@/lib/firebase/client";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -16,8 +18,7 @@ import { Input, Label } from "@/components/ui/input";
 
 function ResetPasswordForm() {
   const params = useSearchParams();
-  const userId = params.get("userId") || "";
-  const secret = params.get("secret") || "";
+  const oobCode = params.get("oobCode") || "";
 
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -32,20 +33,15 @@ function ResetPasswordForm() {
       setError("Passwords do not match");
       return;
     }
-    if (!userId || !secret) {
-      setError("Invalid or missing recovery link parameters");
+    if (!oobCode) {
+      setError("Invalid or missing Firebase password reset code (oobCode)");
       return;
     }
 
     setLoading(true);
     try {
-      const res = await fetch("/api/auth/password-reset", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId, secret, password }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Password reset failed");
+      const auth = getFirebaseClientAuth();
+      await confirmPasswordReset(auth, oobCode, password);
       setSuccess(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Reset failed");
@@ -60,7 +56,7 @@ function ResetPasswordForm() {
         <CardTitle className="text-base">Complete Password Reset</CardTitle>
         <CardDescription>
           Choose a new password (minimum 8 characters) for your CandlePulse
-          account.
+          Firebase account.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -134,7 +130,7 @@ export default function ResetPasswordPage() {
           <h1 className="text-xl font-bold tracking-tight text-white">
             CandlePulse
           </h1>
-          <p className="text-xs text-slate-400">Appwrite Account Recovery</p>
+          <p className="text-xs text-slate-400">Firebase Account Recovery</p>
         </div>
       </div>
 

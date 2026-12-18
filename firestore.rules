@@ -1,0 +1,77 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.role == 'admin' ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        )
+      );
+    }
+
+    // Users can read only their own profile; role/profile writes are Admin SDK only
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update, delete: if false;
+    }
+
+    // Users can read their own settings; only admins can modify permitted settings
+    // without changing userId or createdAt
+    match /agent_settings/{userId} {
+      allow read: if isOwner(userId);
+      allow update: if isOwner(userId) && isAdmin()
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow create, delete: if false;
+    }
+
+    // Encrypted provider secrets are strictly server-side (Admin SDK only)
+    match /integration_credentials/{credId} {
+      allow read, write: if false;
+    }
+
+    // Users can read only their own breakout alerts; worker writes via Admin SDK
+    match /alerts/{alertId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Users can read only their own delivery records; worker/webhooks write via Admin SDK
+    match /notification_deliveries/{deliveryId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Meta webhook deduplication logs are server-only
+    match /webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    // Authenticated users can read live system & worker health indicators
+    match /system_health/{component} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if false;
+    }
+
+    // Audit trail is server-only
+    match /audit_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

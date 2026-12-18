@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { requireAdmin, writeAuditLog } from "@/lib/appwrite/auth";
-import { upsertAgentSettingsForUser } from "@/lib/appwrite/database";
+import { requireAdmin, writeAuditLog } from "@/lib/firebase/auth";
+import { upsertAgentSettingsForUser } from "@/lib/firebase/firestore";
 
 export const dynamic = "force-dynamic";
 

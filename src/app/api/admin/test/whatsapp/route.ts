@@ -5,9 +5,9 @@ import {
   testWhatsAppConnection,
   type BreakoutSignal,
 } from "@candlepulse/core";
-import { requireAdmin, writeAuditLog } from "@/lib/appwrite/auth";
-import { getAppwritePublicConfig } from "@/lib/appwrite/config";
-import { upsertSystemHealthDoc } from "@/lib/appwrite/database";
+import { getAppPublicUrl } from "@/lib/firebase/admin";
+import { requireAdmin, writeAuditLog } from "@/lib/firebase/auth";
+import { upsertSystemHealthDoc } from "@/lib/firebase/firestore";
 import {
   getDecryptedWhatsAppConfig,
   updateCredentialVerificationState,
@@ -93,11 +93,10 @@ export async function POST(request: Request): Promise<Response> {
     eventTime: nowMs,
   };
 
-  const dashboardUrl = getAppwritePublicConfig().appUrl;
   const sendRes = await sendWhatsAppTemplateMessage({
     credentials,
     signal: sampleSignal,
-    dashboardUrl,
+    dashboardUrl: getAppPublicUrl(),
   });
 
   await updateCredentialVerificationState({

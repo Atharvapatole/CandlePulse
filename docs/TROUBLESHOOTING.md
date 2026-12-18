@@ -1,17 +1,17 @@
 # CandlePulse Troubleshooting Guide
 
 ## 1. Dashboard shows `WORKER OFFLINE`
-- **Cause**: The persistent market worker is not running, crashed, or cannot reach Appwrite (`market_worker.lastHeartbeat` is >45s old).
+- **Cause**: The persistent market worker is not running, crashed, or cannot reach Cloud Firestore (`market_worker.lastHeartbeat` is >45s old).
 - **Check**:
   - On the worker VM: `docker compose ps` and `docker compose logs --tail=100 candlepulse-worker`.
-  - Confirm `NEXT_PUBLIC_APPWRITE_ENDPOINT`, `NEXT_PUBLIC_APPWRITE_PROJECT_ID`, `APPWRITE_API_KEY`, and `APP_ENCRYPTION_KEY` are set in `.env`.
-  - Verify outbound HTTPS access to your Appwrite endpoint (`cloud.appwrite.io` or self-hosted URL).
+  - Confirm `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, and `APP_ENCRYPTION_KEY` are set in `.env`.
+  - Verify `FIREBASE_PRIVATE_KEY` preserves `\n` newline escapes inside double quotes.
 
-## 2. Appwrite Realtime updates not arriving in browser
-- **Cause**: Vercel / custom domain not registered as a **Web App Platform** in the Appwrite Console, or browser session cookie blocked.
-- **Check**:
-  - In Appwrite Console → **Overview → Platforms**, add your exact Vercel hostname (e.g., `candlepulse.vercel.app`).
-  - Confirm `NEXT_PUBLIC_APPWRITE_ENDPOINT` and `NEXT_PUBLIC_APPWRITE_PROJECT_ID` are set in Vercel.
+## 2. Firestore Realtime listeners show permission error or missing index
+- **Cause**: `firestore.rules` or `firestore.indexes.json` have not been deployed to your Firebase project, or your Vercel domain is missing from Firebase Auth **Authorized domains**.
+- **Fix**:
+  - Deploy rules & indexes: `npx firebase-tools deploy --only firestore:rules,firestore:indexes`.
+  - Add your Vercel domain under **Firebase Console → Authentication → Settings → Authorized domains**.
 
 ## 3. Binance WebSocket shows `DISCONNECTED` or `STALE DATA`
 - **Cause**: Regional network block, Binance maintenance disconnect, or `api.binance.com` REST restriction.

@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { getAppwritePublicConfig } from "@/lib/appwrite/config";
-import { subscribeToDashboardRealtime } from "@/lib/appwrite/realtime";
+import { subscribeToDashboardRealtime } from "@/lib/firebase/realtime";
 import { AgentControlPanel } from "./AgentControlPanel";
 import { DashboardHeader } from "./Header";
 import { LiveAlertsFeed } from "./LiveAlertsFeed";
@@ -15,21 +14,21 @@ import type {
 } from "./types";
 
 interface TerminalClientProps {
+  userId: string;
   userEmail: string;
   userRole: "admin" | "viewer";
   initialMarket: DashboardMarketPayload;
   initialAlerts: AlertRow[];
   initialStats: DashboardStatisticsPayload;
-  databaseWarning?: string | null;
 }
 
 export function TerminalClient({
+  userId,
   userEmail,
   userRole,
   initialMarket,
   initialAlerts,
   initialStats,
-  databaseWarning,
 }: TerminalClientProps) {
   const [market, setMarket] = useState<DashboardMarketPayload>(initialMarket);
   const [alerts, setAlerts] = useState<AlertRow[]>(initialAlerts);
@@ -37,7 +36,6 @@ export function TerminalClient({
   const [toggling, setToggling] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const databaseId = getAppwritePublicConfig().databaseId;
 
   const refreshAll = useCallback(async () => {
     try {
@@ -59,13 +57,16 @@ export function TerminalClient({
 
   useEffect(() => {
     const unsubscribe = subscribeToDashboardRealtime({
+      userId,
       onAlertEvent: () => void refreshAll(),
       onDeliveryEvent: () => void refreshAll(),
       onHealthEvent: () => void refreshAll(),
       onSettingsEvent: () => void refreshAll(),
+      onError: () => {
+        // Keep polling fallback active if Firestore client listener encounters transient network/permission errors
+      },
     });
 
-    // Periodic staleness check so worker OFFLINE is detected even if no DB rows change
     const interval = setInterval(() => {
       void refreshAll();
     }, 15_000);
@@ -74,7 +75,7 @@ export function TerminalClient({
       clearInterval(interval);
       unsubscribe();
     };
-  }, [refreshAll]);
+  }, [refreshAll, userId]);
 
   async function handleToggleMonitoring() {
     setToggling(true);
@@ -130,16 +131,6 @@ export function TerminalClient({
       />
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        {databaseWarning && (
-          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-            <strong>Appwrite Database Setup Required:</strong> {databaseWarning} — Run{" "}
-            <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-amber-100">
-              npm run appwrite:init
-            </code>{" "}
-            to verify Appwrite database (<code className="font-mono">{databaseId}</code>) and its collections.
-          </div>
-        )}
-
         {actionError && (
           <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
             {actionError}

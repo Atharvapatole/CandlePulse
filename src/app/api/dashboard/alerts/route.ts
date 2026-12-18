@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { requireUser } from "@/lib/appwrite/auth";
-import { listUserAlertsWithDeliveries } from "@/lib/appwrite/database";
+import { requireUser } from "@/lib/firebase/auth";
+import { listUserAlertsWithDeliveries } from "@/lib/firebase/firestore";
 
 export const dynamic = "force-dynamic";
 
@@ -13,12 +13,11 @@ export async function GET(request: Request): Promise<Response> {
 
   const items = await listUserAlertsWithDeliveries({
     userId: auth.ctx.userId,
-    role: auth.ctx.role,
     limit,
   });
 
   const alerts = items.map((a) => ({
-    id: a.$id,
+    id: a.id,
     event_key: a.eventKey,
     symbol: a.symbol,
     exchange: a.exchange,
@@ -31,7 +30,7 @@ export async function GET(request: Request): Promise<Response> {
     event_time: a.eventTime,
     created_at: a.createdAt,
     deliveries: a.deliveries.map((d) => ({
-      id: d.$id,
+      id: d.id,
       alert_id: d.alertId,
       channel: d.channel,
       provider_message_id: d.providerMessageId,

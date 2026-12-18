@@ -1,7 +1,7 @@
-import { Client, Databases, Permission, Query, Role } from "node-appwrite";
+import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
+import { getFirestore, Timestamp, type Firestore } from "firebase-admin/firestore";
 import {
   DEFAULT_AGENT_SETTINGS,
-  DEFAULT_APPWRITE_DATABASE_ID,
   decryptJson,
   sha256Hex,
   type AgentSettingsConfig,
@@ -14,16 +14,6 @@ import {
   type TelegramCredentials,
   type WhatsAppCredentials,
 } from "@candlepulse/core";
-
-export interface AppwriteWorkerCollections {
-  databaseId: string;
-  users: string;
-  settings: string;
-  credentials: string;
-  alerts: string;
-  deliveries: string;
-  health: string;
-}
 
 export interface PendingDeliveryRecord {
   id: string;
@@ -55,77 +45,77 @@ export function deterministicDocId(prefix: string, rawKey: string): string {
   return sha256Hex(`${prefix}:${rawKey}`).slice(0, 32);
 }
 
+function normalizePrivateKey(rawKey?: string): string {
+  const trimmed = (rawKey ?? "").trim();
+  if (!trimmed) return "";
+  const unquoted =
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+      ? trimmed.slice(1, -1)
+      : trimmed;
+  return unquoted.replace(/\\n/g, "\n");
+}
+
+function tsToIso(value: unknown): string {
+  if (value instanceof Timestamp) return value.toDate().toISOString();
+  if (typeof (value as { toDate?: () => Date })?.toDate === "function") {
+    return (value as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string") return value;
+  return new Date().toISOString();
+}
+
 export class WorkerDatabase {
-  public readonly client: Client;
-  public readonly databases: Databases;
-  public readonly cols: AppwriteWorkerCollections;
+  public readonly db: Firestore;
   private cachedOwnerUserId: string | null = null;
 
   constructor(
-    endpoint: string,
     projectId: string,
-    apiKey: string,
-    collections?: Partial<AppwriteWorkerCollections>
+    clientEmail: string,
+    privateKey: string,
+    existingFirestore?: Firestore
   ) {
-    this.client = new Client()
-      .setEndpoint(endpoint)
-      .setProject(projectId)
-      .setKey(apiKey);
-    this.databases = new Databases(this.client);
-    this.cols = {
-      databaseId:
-        collections?.databaseId ||
-        process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID?.trim() ||
-        DEFAULT_APPWRITE_DATABASE_ID,
-      users:
-        collections?.users ||
-        process.env.NEXT_PUBLIC_APPWRITE_USERS_COLLECTION_ID?.trim() ||
-        "users",
-      settings:
-        collections?.settings ||
-        process.env.NEXT_PUBLIC_APPWRITE_SETTINGS_COLLECTION_ID?.trim() ||
-        "agent_settings",
-      credentials:
-        collections?.credentials ||
-        process.env.NEXT_PUBLIC_APPWRITE_CREDENTIALS_COLLECTION_ID?.trim() ||
-        "integration_credentials",
-      alerts:
-        collections?.alerts ||
-        process.env.NEXT_PUBLIC_APPWRITE_ALERTS_COLLECTION_ID?.trim() ||
-        "alerts",
-      deliveries:
-        collections?.deliveries ||
-        process.env.NEXT_PUBLIC_APPWRITE_DELIVERIES_COLLECTION_ID?.trim() ||
-        "notification_deliveries",
-      health:
-        collections?.health ||
-        process.env.NEXT_PUBLIC_APPWRITE_HEALTH_COLLECTION_ID?.trim() ||
-        "system_health",
-    };
+    if (existingFirestore) {
+      this.db = existingFirestore;
+      return;
+    }
+
+    const app =
+      getApps().length > 0
+        ? getApp()
+        : initializeApp({
+            credential: cert({
+              projectId,
+              clientEmail,
+              privateKey: normalizePrivateKey(privateKey),
+            }),
+            projectId,
+          });
+    this.db = getFirestore(app);
   }
 
   public async resolveOwnerUserId(): Promise<string> {
     if (this.cachedOwnerUserId) return this.cachedOwnerUserId;
 
-    const admins = await this.databases.listDocuments(
-      this.cols.databaseId,
-      this.cols.users,
-      [Query.equal("role", "admin"), Query.limit(1)]
-    );
-    if (admins.documents[0]) {
-      this.cachedOwnerUserId = String(
-        admins.documents[0].userId || admins.documents[0].$id
-      );
+    const admins = await this.db
+      .collection("users")
+      .where("role", "==", "admin")
+      .limit(1)
+      .get();
+    if (!admins.empty) {
+      const doc = admins.docs[0];
+      this.cachedOwnerUserId = String(doc.data().uid || doc.id);
       return this.cachedOwnerUserId;
     }
 
-    const settingsList = await this.databases.listDocuments(
-      this.cols.databaseId,
-      this.cols.settings,
-      [Query.limit(1)]
-    );
-    if (settingsList.documents[0]?.userId) {
-      this.cachedOwnerUserId = String(settingsList.documents[0].userId);
+    const settingsSnap = await this.db
+      .collection("agent_settings")
+      .limit(1)
+      .get();
+    if (!settingsSnap.empty) {
+      const doc = settingsSnap.docs[0];
+      this.cachedOwnerUserId = String(doc.data().userId || doc.id);
       return this.cachedOwnerUserId;
     }
 
@@ -133,48 +123,44 @@ export class WorkerDatabase {
   }
 
   public async loadAgentSettings(): Promise<AgentSettingsConfig> {
-    const res = await this.databases.listDocuments(
-      this.cols.databaseId,
-      this.cols.settings,
-      [Query.limit(1)]
-    );
-
-    const doc = res.documents[0];
-    if (!doc) {
+    const snap = await this.db.collection("agent_settings").limit(1).get();
+    if (snap.empty) {
       return { ...DEFAULT_AGENT_SETTINGS };
     }
 
-    if (doc.userId) {
-      this.cachedOwnerUserId = String(doc.userId);
+    const doc = snap.docs[0];
+    const d = doc.data() || {};
+    if (d.userId || doc.id) {
+      this.cachedOwnerUserId = String(d.userId || doc.id);
     }
 
     return {
-      id: doc.$id,
-      symbol: String(doc.symbol || DEFAULT_AGENT_SETTINGS.symbol),
-      exchange: String(doc.exchange || DEFAULT_AGENT_SETTINGS.exchange),
-      marketType: String(doc.marketType || DEFAULT_AGENT_SETTINGS.marketType),
-      timeframe: String(doc.timeframe || DEFAULT_AGENT_SETTINGS.timeframe),
-      timezone: String(doc.timezone || DEFAULT_AGENT_SETTINGS.timezone),
-      startTime: String(doc.startTime || DEFAULT_AGENT_SETTINGS.startTime),
-      endTime: String(doc.endTime || DEFAULT_AGENT_SETTINGS.endTime),
-      tradingDays: Array.isArray(doc.tradingDays)
-        ? (doc.tradingDays as number[])
+      id: doc.id,
+      symbol: String(d.symbol || DEFAULT_AGENT_SETTINGS.symbol),
+      exchange: String(d.exchange || DEFAULT_AGENT_SETTINGS.exchange),
+      marketType: String(d.marketType || DEFAULT_AGENT_SETTINGS.marketType),
+      timeframe: String(d.timeframe || DEFAULT_AGENT_SETTINGS.timeframe),
+      timezone: String(d.timezone || DEFAULT_AGENT_SETTINGS.timezone),
+      startTime: String(d.startTime || DEFAULT_AGENT_SETTINGS.startTime),
+      endTime: String(d.endTime || DEFAULT_AGENT_SETTINGS.endTime),
+      tradingDays: Array.isArray(d.tradingDays)
+        ? (d.tradingDays as number[])
         : DEFAULT_AGENT_SETTINGS.tradingDays,
       monitoringEnabled:
-        typeof doc.monitoringEnabled === "boolean"
-          ? doc.monitoringEnabled
+        typeof d.monitoringEnabled === "boolean"
+          ? d.monitoringEnabled
           : DEFAULT_AGENT_SETTINGS.monitoringEnabled,
       whatsappEnabled:
-        typeof doc.whatsappEnabled === "boolean"
-          ? doc.whatsappEnabled
+        typeof d.whatsappEnabled === "boolean"
+          ? d.whatsappEnabled
           : DEFAULT_AGENT_SETTINGS.whatsappEnabled,
       telegramEnabled:
-        typeof doc.telegramEnabled === "boolean"
-          ? doc.telegramEnabled
+        typeof d.telegramEnabled === "boolean"
+          ? d.telegramEnabled
           : DEFAULT_AGENT_SETTINGS.telegramEnabled,
       alwaysSendTelegram:
-        typeof doc.alwaysSendTelegram === "boolean"
-          ? doc.alwaysSendTelegram
+        typeof d.alwaysSendTelegram === "boolean"
+          ? d.alwaysSendTelegram
           : DEFAULT_AGENT_SETTINGS.alwaysSendTelegram,
     };
   }
@@ -184,17 +170,17 @@ export class WorkerDatabase {
     credentials: WhatsAppCredentials | null;
   }> {
     try {
-      const res = await this.databases.listDocuments(
-        this.cols.databaseId,
-        this.cols.credentials,
-        [Query.equal("provider", "whatsapp"), Query.limit(1)]
-      );
-      const doc = res.documents[0];
-      if (!doc) return { connected: false, credentials: null };
+      const snap = await this.db
+        .collection("integration_credentials")
+        .where("provider", "==", "whatsapp")
+        .limit(1)
+        .get();
+      if (snap.empty) return { connected: false, credentials: null };
+      const d = snap.docs[0].data() || {};
       const credentials = decryptJson<WhatsAppCredentials>(
-        String(doc.encryptedCredentials)
+        String(d.encryptedCredentials)
       );
-      return { connected: Boolean(doc.connected), credentials };
+      return { connected: Boolean(d.connected), credentials };
     } catch {
       return { connected: false, credentials: null };
     }
@@ -205,17 +191,17 @@ export class WorkerDatabase {
     credentials: TelegramCredentials | null;
   }> {
     try {
-      const res = await this.databases.listDocuments(
-        this.cols.databaseId,
-        this.cols.credentials,
-        [Query.equal("provider", "telegram"), Query.limit(1)]
-      );
-      const doc = res.documents[0];
-      if (!doc) return { connected: false, credentials: null };
+      const snap = await this.db
+        .collection("integration_credentials")
+        .where("provider", "==", "telegram")
+        .limit(1)
+        .get();
+      if (snap.empty) return { connected: false, credentials: null };
+      const d = snap.docs[0].data() || {};
       const credentials = decryptJson<TelegramCredentials>(
-        String(doc.encryptedCredentials)
+        String(d.encryptedCredentials)
       );
-      return { connected: Boolean(doc.connected), credentials };
+      return { connected: Boolean(d.connected), credentials };
     } catch {
       return { connected: false, credentials: null };
     }
@@ -224,157 +210,128 @@ export class WorkerDatabase {
   public async getTriggeredSignalsForCandle(
     candleOpenTimeMs: number
   ): Promise<SignalDirection[]> {
-    const iso = new Date(candleOpenTimeMs).toISOString();
-    const res = await this.databases.listDocuments(
-      this.cols.databaseId,
-      this.cols.alerts,
-      [Query.equal("candleOpenTime", iso), Query.limit(10)]
-    );
+    const snap = await this.db
+      .collection("alerts")
+      .where("candleOpenTime", "==", Timestamp.fromMillis(candleOpenTimeMs))
+      .limit(10)
+      .get();
 
-    return res.documents
-      .map((doc) => doc.signal)
+    return snap.docs
+      .map((doc) => doc.data().signal)
       .filter((s): s is SignalDirection => s === "BUY" || s === "SELL");
   }
 
+  /**
+   * Atomically creates a breakout alert document + initial delivery documents
+   * inside a Firestore transaction using deterministic SHA-256 document IDs.
+   */
   public async recordBreakoutAlert(
     signal: BreakoutSignal,
     options: { queueWhatsapp: boolean; queueTelegram: boolean }
   ): Promise<{ inserted: boolean; alertId: string | null }> {
     const ownerUserId = await this.resolveOwnerUserId();
-    const docId = deterministicDocId("alert", signal.eventKey);
-    const nowIso = new Date().toISOString();
-    const permissions =
-      ownerUserId !== "system" ? [Permission.read(Role.user(ownerUserId))] : [];
+    const alertId = deterministicDocId("alert", signal.eventKey);
+    const alertRef = this.db.collection("alerts").doc(alertId);
 
-    try {
-      await this.databases.createDocument(
-        this.cols.databaseId,
-        this.cols.alerts,
-        docId,
-        {
-          userId: ownerUserId,
-          eventKey: signal.eventKey,
-          symbol: signal.symbol,
-          exchange: signal.exchange,
-          timeframe: signal.timeframe,
-          signal: signal.signal,
-          price: signal.price,
-          previousHigh: signal.previousHigh,
-          previousLow: signal.previousLow,
-          candleOpenTime: new Date(signal.candleOpenTime).toISOString(),
-          eventTime: new Date(signal.eventTime).toISOString(),
-          createdAt: nowIso,
-        },
-        permissions
-      );
-    } catch (err) {
-      if ((err as { code?: number })?.code === 409) {
-        return { inserted: false, alertId: null };
+    const inserted = await this.db.runTransaction(async (tx) => {
+      const existing = await tx.get(alertRef);
+      if (existing.exists) {
+        return false;
       }
-      throw err;
-    }
 
-    if (options.queueWhatsapp) {
-      await this.createDeliveryDoc({
+      const now = Timestamp.now();
+      tx.create(alertRef, {
         userId: ownerUserId,
-        alertId: docId,
-        channel: "whatsapp",
-        isFallback: false,
-        fallbackReason: null,
+        eventKey: signal.eventKey,
+        symbol: signal.symbol,
+        exchange: signal.exchange,
+        timeframe: signal.timeframe,
+        signal: signal.signal,
+        price: signal.price,
+        previousHigh: signal.previousHigh,
+        previousLow: signal.previousLow,
+        candleOpenTime: Timestamp.fromMillis(signal.candleOpenTime),
+        eventTime: Timestamp.fromMillis(signal.eventTime),
+        createdAt: now,
       });
-    }
 
-    if (options.queueTelegram) {
-      await this.createDeliveryDoc({
-        userId: ownerUserId,
-        alertId: docId,
-        channel: "telegram",
-        isFallback: false,
-        fallbackReason: null,
-      });
-    }
-
-    return { inserted: true, alertId: docId };
-  }
-
-  private async createDeliveryDoc(params: {
-    userId: string;
-    alertId: string;
-    channel: NotificationChannel;
-    isFallback: boolean;
-    fallbackReason: string | null;
-  }): Promise<boolean> {
-    const docId = deterministicDocId(
-      "delivery",
-      `${params.alertId}:${params.channel}`
-    );
-    const nowIso = new Date().toISOString();
-    const permissions =
-      params.userId !== "system"
-        ? [Permission.read(Role.user(params.userId))]
-        : [];
-
-    try {
-      await this.databases.createDocument(
-        this.cols.databaseId,
-        this.cols.deliveries,
-        docId,
-        {
-          userId: params.userId,
-          alertId: params.alertId,
-          channel: params.channel,
+      if (options.queueWhatsapp) {
+        const waId = deterministicDocId("delivery", `${alertId}:whatsapp`);
+        tx.create(this.db.collection("notification_deliveries").doc(waId), {
+          userId: ownerUserId,
+          alertId,
+          channel: "whatsapp",
           providerMessageId: null,
           status: "pending",
           attemptCount: 0,
           maxAttempts: 5,
-          nextRetryAt: nowIso,
-          isFallback: params.isFallback,
-          fallbackReason: params.fallbackReason,
+          nextRetryAt: now,
+          isFallback: false,
+          fallbackReason: null,
           errorCode: null,
           lastError: null,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-        permissions
-      );
-      return true;
-    } catch (err) {
-      if ((err as { code?: number })?.code === 409) {
-        return false;
+          createdAt: now,
+          updatedAt: now,
+        });
       }
-      throw err;
-    }
+
+      if (options.queueTelegram) {
+        const tgId = deterministicDocId("delivery", `${alertId}:telegram`);
+        tx.create(this.db.collection("notification_deliveries").doc(tgId), {
+          userId: ownerUserId,
+          alertId,
+          channel: "telegram",
+          providerMessageId: null,
+          status: "pending",
+          attemptCount: 0,
+          maxAttempts: 5,
+          nextRetryAt: now,
+          isFallback: false,
+          fallbackReason: null,
+          errorCode: null,
+          lastError: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      return true;
+    });
+
+    return inserted
+      ? { inserted: true, alertId }
+      : { inserted: false, alertId: null };
   }
 
   public async fetchDueDeliveries(
     nowIso: string
   ): Promise<PendingDeliveryRecord[]> {
-    const res = await this.databases.listDocuments(
-      this.cols.databaseId,
-      this.cols.deliveries,
-      [
-        Query.equal("status", "pending"),
-        Query.orderAsc("createdAt"),
-        Query.limit(25),
-      ]
-    );
+    const snap = await this.db
+      .collection("notification_deliveries")
+      .where("status", "==", "pending")
+      .orderBy("createdAt", "asc")
+      .limit(25)
+      .get();
 
     const nowMs = new Date(nowIso).getTime();
-    const dueDocs = res.documents.filter((doc) => {
-      if (!doc.nextRetryAt) return true;
-      return new Date(String(doc.nextRetryAt)).getTime() <= nowMs;
-    });
-
     const results: PendingDeliveryRecord[] = [];
-    for (const d of dueDocs) {
-      const alertDoc = await this.databases
-        .getDocument(this.cols.databaseId, this.cols.alerts, String(d.alertId))
-        .catch(() => null);
 
-      if (!alertDoc) continue;
+    for (const doc of snap.docs) {
+      const d = doc.data() || {};
+      if (d.nextRetryAt) {
+        const retryMs = new Date(tsToIso(d.nextRetryAt)).getTime();
+        if (retryMs > nowMs) continue;
+      }
+
+      const alertSnap = await this.db
+        .collection("alerts")
+        .doc(String(d.alertId))
+        .get();
+      if (!alertSnap.exists) continue;
+      const a = alertSnap.data() || {};
 
       results.push({
-        id: d.$id,
+        id: doc.id,
         userId: String(d.userId || "system"),
         alert_id: String(d.alertId),
         channel: d.channel as NotificationChannel,
@@ -387,17 +344,17 @@ export class WorkerDatabase {
         is_fallback: Boolean(d.isFallback),
         fallback_reason: d.fallbackReason ? String(d.fallbackReason) : null,
         alert: {
-          id: alertDoc.$id,
-          event_key: String(alertDoc.eventKey),
-          symbol: String(alertDoc.symbol),
-          exchange: String(alertDoc.exchange),
-          timeframe: String(alertDoc.timeframe),
-          signal: alertDoc.signal as SignalDirection,
-          price: Number(alertDoc.price),
-          previous_high: Number(alertDoc.previousHigh),
-          previous_low: Number(alertDoc.previousLow),
-          candle_open_time: String(alertDoc.candleOpenTime),
-          event_time: String(alertDoc.eventTime),
+          id: alertSnap.id,
+          event_key: String(a.eventKey),
+          symbol: String(a.symbol),
+          exchange: String(a.exchange),
+          timeframe: String(a.timeframe),
+          signal: a.signal as SignalDirection,
+          price: Number(a.price),
+          previous_high: Number(a.previousHigh),
+          previous_low: Number(a.previousLow),
+          candle_open_time: tsToIso(a.candleOpenTime),
+          event_time: tsToIso(a.eventTime),
         },
       });
     }
@@ -417,21 +374,21 @@ export class WorkerDatabase {
     const payload: Record<string, unknown> = {
       status: params.status,
       attemptCount: params.attemptCount,
-      nextRetryAt: params.nextRetryAt ?? null,
+      nextRetryAt: params.nextRetryAt
+        ? Timestamp.fromDate(new Date(params.nextRetryAt))
+        : null,
       errorCode: params.errorCode ?? null,
       lastError: params.lastError ? params.lastError.slice(0, 500) : null,
-      updatedAt: new Date().toISOString(),
+      updatedAt: Timestamp.now(),
     };
     if (params.providerMessageId !== undefined) {
       payload.providerMessageId = params.providerMessageId;
     }
 
-    await this.databases.updateDocument(
-      this.cols.databaseId,
-      this.cols.deliveries,
-      params.id,
-      payload
-    );
+    await this.db
+      .collection("notification_deliveries")
+      .doc(params.id)
+      .update(payload);
   }
 
   /**
@@ -443,38 +400,54 @@ export class WorkerDatabase {
     reason: string
   ): Promise<boolean> {
     const ownerUserId = await this.resolveOwnerUserId();
-    return this.createDeliveryDoc({
-      userId: ownerUserId,
-      alertId,
-      channel: "telegram",
-      isFallback: true,
-      fallbackReason: reason.slice(0, 500),
-    });
+    const deliveryId = deterministicDocId("delivery", `${alertId}:telegram`);
+    const ref = this.db.collection("notification_deliveries").doc(deliveryId);
+    const now = Timestamp.now();
+
+    try {
+      await ref.create({
+        userId: ownerUserId,
+        alertId,
+        channel: "telegram",
+        providerMessageId: null,
+        status: "pending",
+        attemptCount: 0,
+        maxAttempts: 5,
+        nextRetryAt: now,
+        isFallback: true,
+        fallbackReason: reason.slice(0, 500),
+        errorCode: null,
+        lastError: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return true;
+    } catch (err) {
+      const code = (err as { code?: number | string })?.code;
+      if (code === 6 || code === "already-exists") {
+        return false;
+      }
+      throw err;
+    }
   }
 
   public async markProviderDeliverySuccess(
     provider: NotificationChannel
   ): Promise<void> {
-    const res = await this.databases.listDocuments(
-      this.cols.databaseId,
-      this.cols.credentials,
-      [Query.equal("provider", provider), Query.limit(1)]
-    );
-    const doc = res.documents[0];
-    if (!doc) return;
+    const snap = await this.db
+      .collection("integration_credentials")
+      .where("provider", "==", provider)
+      .limit(1)
+      .get();
+    if (snap.empty) return;
 
-    const now = new Date().toISOString();
-    await this.databases.updateDocument(
-      this.cols.databaseId,
-      this.cols.credentials,
-      doc.$id,
-      {
-        connected: true,
-        lastSuccessDeliveryAt: now,
-        lastError: null,
-        updatedAt: now,
-      }
-    );
+    const now = Timestamp.now();
+    await snap.docs[0].ref.update({
+      connected: true,
+      lastSuccessDeliveryAt: now,
+      lastError: null,
+      updatedAt: now,
+    });
   }
 
   public async upsertSystemHealth(params: {
@@ -485,50 +458,25 @@ export class WorkerDatabase {
     lastError?: string | null;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
-    const nowIso = new Date().toISOString();
+    const ref = this.db.collection("system_health").doc(params.component);
     const payload: Record<string, unknown> = {
       component: params.component,
       status: params.status,
-      updatedAt: nowIso,
+      updatedAt: Timestamp.now(),
     };
     if (params.lastHeartbeat !== undefined) {
-      payload.lastHeartbeat = params.lastHeartbeat;
+      payload.lastHeartbeat = Timestamp.fromDate(new Date(params.lastHeartbeat));
     }
     if (params.lastSuccessAt !== undefined) {
-      payload.lastSuccessAt = params.lastSuccessAt;
+      payload.lastSuccessAt = Timestamp.fromDate(new Date(params.lastSuccessAt));
     }
     if (params.lastError !== undefined) {
       payload.lastError = params.lastError ? params.lastError.slice(0, 500) : null;
     }
     if (params.metadata !== undefined) {
-      payload.metadataJson = JSON.stringify(params.metadata).slice(0, 4000);
+      payload.metadata = params.metadata;
     }
 
-    try {
-      await this.databases.updateDocument(
-        this.cols.databaseId,
-        this.cols.health,
-        params.component,
-        payload
-      );
-    } catch (err) {
-      if ((err as { code?: number })?.code === 404) {
-        await this.databases.createDocument(
-          this.cols.databaseId,
-          this.cols.health,
-          params.component,
-          {
-            lastHeartbeat: null,
-            lastSuccessAt: null,
-            lastError: null,
-            metadataJson: "{}",
-            ...payload,
-          },
-          [Permission.read(Role.users())]
-        );
-      } else {
-        throw err;
-      }
-    }
+    await ref.set(payload, { merge: true });
   }
 }
