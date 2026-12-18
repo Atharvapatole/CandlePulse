@@ -24,50 +24,63 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
+  let sessionSecret = "";
+  let userId = "";
+  let userEmail = parsed.data.email;
+  let userName = "";
+  let userLabels: string[] = [];
+
   try {
     const publicAccount = createAppwritePublicServerAccount();
     let session = await publicAccount.createEmailPasswordSession(
       parsed.data.email,
       parsed.data.password
     );
+    userId = session.userId;
 
     const { users } = getAppwriteAdminServices();
     const user = await users.get(session.userId);
+    userEmail = user.email;
+    userName = user.name;
+    userLabels = Array.isArray(user.labels) ? user.labels : [];
 
     // Ensure session secret is available for SSR session cookie validation
     if (!session.secret) {
       session = await users.createSession(session.userId);
     }
-
-    const profile = await ensureUserProfile({
-      userId: user.$id,
-      email: user.email,
-      name: user.name,
-      labels: user.labels,
-    });
-
-    const response = NextResponse.json({
-      ok: true,
-      user: {
-        userId: user.$id,
-        email: profile.email,
-        name: profile.name,
-        role: profile.role,
-      },
-    });
-
-    response.cookies.set(SESSION_COOKIE_NAME, session.secret, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 30,
-    });
-
-    return response;
+    sessionSecret = session.secret;
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : "Invalid email or password";
     return NextResponse.json({ error: msg }, { status: 401 });
   }
+
+  // Sync user profile in Appwrite DB without blocking valid Appwrite Auth login
+  const profile = await ensureUserProfile({
+    userId,
+    email: userEmail,
+    name: userName,
+    labels: userLabels,
+  });
+
+  const response = NextResponse.json({
+    ok: true,
+    user: {
+      userId,
+      email: profile.email,
+      name: profile.name,
+      role: profile.role,
+    },
+    ...(profile.dbWarning ? { databaseWarning: profile.dbWarning } : {}),
+  });
+
+  response.cookies.set(SESSION_COOKIE_NAME, sessionSecret, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  });
+
+  return response;
 }

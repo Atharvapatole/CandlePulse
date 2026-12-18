@@ -13,6 +13,7 @@ const mockCreateDocument = vi.fn();
 const mockGetDocument = vi.fn();
 const mockListDocuments = vi.fn();
 const mockUpdateDocument = vi.fn();
+const mockDatabasesGet = vi.fn();
 const mockCookieGet = vi.fn();
 
 const mockRealtimeUnsubscribe = vi.fn(async () => {});
@@ -53,6 +54,7 @@ vi.mock("../src/lib/appwrite/server", () => ({
       get: mockUsersGet,
     },
     databases: {
+      get: mockDatabasesGet,
       createDocument: mockCreateDocument,
       getDocument: mockGetDocument,
       listDocuments: mockListDocuments,
@@ -315,6 +317,7 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
 
   it("13. Health endpoint reports worker OFFLINE when Appwrite heartbeat is stale", async () => {
     const staleTimestamp = new Date(Date.now() - 120_000).toISOString();
+    mockDatabasesGet.mockResolvedValueOnce({ $id: "candlepulse_db" });
     mockListDocuments.mockResolvedValueOnce({
       total: 1,
       documents: [
@@ -338,5 +341,92 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
     expect(res.status).toBe(200);
     expect(json.appwriteDb).toBe("healthy");
     expect(json.marketWorker).toBe("offline");
+  });
+
+  it("14. Login succeeds and sets session cookie even when database 'candlepulse_db' does not exist", async () => {
+    mockPublicCreateEmailSession.mockResolvedValueOnce({
+      $id: "sess-db-missing",
+      userId: "user-auth-only",
+      secret: "auth-only-secret",
+    });
+    mockUsersGet.mockResolvedValueOnce({
+      $id: "user-auth-only",
+      email: "trader@candlepulse.io",
+      name: "Trader",
+      labels: ["admin"],
+    });
+    mockGetDocument.mockRejectedValueOnce({
+      code: 404,
+      type: "database_not_found",
+      message: "Database with the requested ID 'candlepulse_db' could not be found.",
+    });
+
+    const { POST: login } = await import("../src/app/api/auth/login/route");
+    const res = await login(
+      new Request("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "trader@candlepulse.io",
+          password: "StrongPassword123",
+        }),
+      })
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.ok).toBe(true);
+    expect(json.user.userId).toBe("user-auth-only");
+    expect(json.user.role).toBe("admin");
+    expect(json.databaseWarning).toContain("candlepulse_db");
+    expect(res.headers.get("set-cookie")).toContain(
+      `${SESSION_COOKIE_NAME}=auth-only-secret`
+    );
+  });
+
+  it("15. getAuthenticatedContext remains authenticated when DB is uninitialized and creates missing user doc when DB exists", async () => {
+    const { getAuthenticatedContext } = await import("../src/lib/appwrite/auth");
+
+    // Case A: DB missing -> still authenticated, reports dbWarning
+    mockCookieGet.mockReturnValueOnce({ value: "auth-only-secret" });
+    mockSessionAccountGet.mockResolvedValueOnce({
+      $id: "user-auth-only",
+      email: "trader@candlepulse.io",
+      name: "Trader",
+      labels: [],
+    });
+    mockGetDocument.mockRejectedValueOnce({
+      code: 404,
+      type: "database_not_found",
+      message: "Database with the requested ID 'candlepulse_db' could not be found.",
+    });
+
+    const ctxMissingDb = await getAuthenticatedContext();
+    expect(ctxMissingDb).not.toBeNull();
+    expect(ctxMissingDb?.userId).toBe("user-auth-only");
+    expect(ctxMissingDb?.profileSynced).toBe(false);
+    expect(ctxMissingDb?.dbWarning).toContain("candlepulse_db");
+
+    // Case B: DB exists, user profile doc missing -> creates doc securely
+    mockCookieGet.mockReturnValueOnce({ value: "valid-secret" });
+    mockSessionAccountGet.mockResolvedValueOnce({
+      $id: "user-new-doc",
+      email: "newuser@candlepulse.io",
+      name: "New User",
+      labels: [],
+    });
+    mockGetDocument.mockRejectedValueOnce({
+      code: 404,
+      type: "document_not_found",
+      message: "Document with the requested ID could not be found.",
+    });
+    mockListDocuments.mockResolvedValueOnce({ total: 1, documents: [{ $id: "existing-admin" }] });
+    mockCreateDocument.mockResolvedValueOnce({ $id: "user-new-doc" });
+
+    const ctxCreatedDoc = await getAuthenticatedContext();
+    expect(ctxCreatedDoc).not.toBeNull();
+    expect(ctxCreatedDoc?.profileSynced).toBe(true);
+    expect(ctxCreatedDoc?.role).toBe("viewer");
+    expect(mockCreateDocument).toHaveBeenCalledTimes(1);
   });
 });

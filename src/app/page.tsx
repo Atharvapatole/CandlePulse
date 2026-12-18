@@ -2,7 +2,10 @@ import { redirect } from "next/navigation";
 import { DateTime } from "luxon";
 import { Query } from "node-appwrite";
 import { evaluateTradingSchedule } from "@candlepulse/core";
-import { getAuthenticatedContext } from "@/lib/appwrite/auth";
+import {
+  getAuthenticatedContext,
+  isDatabaseOrCollectionMissingError,
+} from "@/lib/appwrite/auth";
 import { getAppwritePublicConfig } from "@/lib/appwrite/config";
 import {
   getAgentSettingsForUser,
@@ -31,6 +34,22 @@ function safeParseMetadata(raw: string | null | undefined): Record<string, unkno
   }
 }
 
+async function safeCount(
+  fn: () => Promise<{ total: number }>,
+  warnings: string[]
+): Promise<number> {
+  try {
+    const res = await fn();
+    return res.total;
+  } catch (err) {
+    if (isDatabaseOrCollectionMissingError(err)) {
+      if (err instanceof Error) warnings.push(err.message);
+      return 0;
+    }
+    throw err;
+  }
+}
+
 export default async function DashboardPage() {
   const ctx = await getAuthenticatedContext();
   if (!ctx) {
@@ -44,16 +63,19 @@ export default async function DashboardPage() {
     DateTime.now().setZone("Asia/Kolkata").startOf("day").toUTC().toISO() ??
     new Date().toISOString();
 
+  const dbWarnings: string[] = [];
+  if (ctx.dbWarning) dbWarnings.push(ctx.dbWarning);
+
   const [
-    { settings },
+    settingsResult,
     healthDocs,
     alertDocs,
-    todayBuyRes,
-    todaySellRes,
-    totalAlertsRes,
-    waDeliveredRes,
-    tgFallbackRes,
-    failedRes,
+    todayBuyTotal,
+    todaySellTotal,
+    totalAlertsTotal,
+    waDeliveredTotal,
+    tgFallbackTotal,
+    failedTotal,
   ] = await Promise.all([
     getAgentSettingsForUser(ctx.userId),
     listSystemHealthDocs(),
@@ -62,40 +84,67 @@ export default async function DashboardPage() {
       role: ctx.role,
       limit: 50,
     }),
-    databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
-      Query.equal("userId", ctx.userId),
-      Query.equal("signal", "BUY"),
-      Query.greaterThanEqual("eventTime", istStartOfDay),
-      Query.limit(1),
-    ]),
-    databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
-      Query.equal("userId", ctx.userId),
-      Query.equal("signal", "SELL"),
-      Query.greaterThanEqual("eventTime", istStartOfDay),
-      Query.limit(1),
-    ]),
-    databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
-      Query.equal("userId", ctx.userId),
-      Query.limit(1),
-    ]),
-    databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
-      Query.equal("userId", ctx.userId),
-      Query.equal("channel", "whatsapp"),
-      Query.equal("status", ["api_accepted", "sent", "delivered", "read"]),
-      Query.limit(1),
-    ]),
-    databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
-      Query.equal("userId", ctx.userId),
-      Query.equal("channel", "telegram"),
-      Query.equal("isFallback", true),
-      Query.limit(1),
-    ]),
-    databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
-      Query.equal("userId", ctx.userId),
-      Query.equal("status", ["failed", "unknown"]),
-      Query.limit(1),
-    ]),
+    safeCount(
+      () =>
+        databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
+          Query.equal("userId", ctx.userId),
+          Query.equal("signal", "BUY"),
+          Query.greaterThanEqual("eventTime", istStartOfDay),
+          Query.limit(1),
+        ]),
+      dbWarnings
+    ),
+    safeCount(
+      () =>
+        databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
+          Query.equal("userId", ctx.userId),
+          Query.equal("signal", "SELL"),
+          Query.greaterThanEqual("eventTime", istStartOfDay),
+          Query.limit(1),
+        ]),
+      dbWarnings
+    ),
+    safeCount(
+      () =>
+        databases.listDocuments(cfg.databaseId, cfg.collections.alerts, [
+          Query.equal("userId", ctx.userId),
+          Query.limit(1),
+        ]),
+      dbWarnings
+    ),
+    safeCount(
+      () =>
+        databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
+          Query.equal("userId", ctx.userId),
+          Query.equal("channel", "whatsapp"),
+          Query.equal("status", ["api_accepted", "sent", "delivered", "read"]),
+          Query.limit(1),
+        ]),
+      dbWarnings
+    ),
+    safeCount(
+      () =>
+        databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
+          Query.equal("userId", ctx.userId),
+          Query.equal("channel", "telegram"),
+          Query.equal("isFallback", true),
+          Query.limit(1),
+        ]),
+      dbWarnings
+    ),
+    safeCount(
+      () =>
+        databases.listDocuments(cfg.databaseId, cfg.collections.deliveries, [
+          Query.equal("userId", ctx.userId),
+          Query.equal("status", ["failed", "unknown"]),
+          Query.limit(1),
+        ]),
+      dbWarnings
+    ),
   ]);
+
+  const { settings, dbWarning: settingsWarning } = settingsResult;
+  if (settingsWarning) dbWarnings.push(settingsWarning);
 
   const schedule = evaluateTradingSchedule(nowMs, settings);
   const normalizedHealth: SystemHealthRow[] = healthDocs.map((doc) => {
@@ -172,12 +221,12 @@ export default async function DashboardPage() {
   }));
 
   const initialStats: DashboardStatisticsPayload = {
-    todayBuySignals: todayBuyRes.total,
-    todaySellSignals: todaySellRes.total,
-    totalAlerts: totalAlertsRes.total,
-    whatsappDelivered: waDeliveredRes.total,
-    telegramFallbackCount: tgFallbackRes.total,
-    failedDeliveriesCount: failedRes.total,
+    todayBuySignals: todayBuyTotal,
+    todaySellSignals: todaySellTotal,
+    totalAlerts: totalAlertsTotal,
+    whatsappDelivered: waDeliveredTotal,
+    telegramFallbackCount: tgFallbackTotal,
+    failedDeliveriesCount: failedTotal,
   };
 
   return (
@@ -187,6 +236,7 @@ export default async function DashboardPage() {
       initialMarket={initialMarket}
       initialAlerts={initialAlerts}
       initialStats={initialStats}
+      databaseWarning={dbWarnings[0] ?? null}
     />
   );
 }

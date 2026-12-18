@@ -1,57 +1,147 @@
 #!/usr/bin/env node
 /**
  * Idempotent Appwrite Database, Collection, Attribute, Index & Seed Provisioning Script.
- * Safe to run repeatedly against Appwrite Cloud or Self-Hosted Appwrite.
+ *
+ * - Loads .env and .env.local automatically (without overwriting explicit env vars)
+ * - Checks whether database `candlepulse_db` exists; creates it with name
+ *   "CandlePulse Database" if missing, or inspects existing DB on 409/hit
+ * - Checks each of the 8 required collections; creates only missing collections,
+ *   attributes, and indexes without deleting or modifying existing data
+ * - Seeds baseline `system_health` documents if missing
  *
  * Usage:
- *   NEXT_PUBLIC_APPWRITE_ENDPOINT=... \
- *   NEXT_PUBLIC_APPWRITE_PROJECT_ID=... \
- *   APPWRITE_API_KEY=... \
- *   node scripts/appwrite-init.mjs
+ *   npm run appwrite:init
  */
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Client, Databases, DatabasesIndexType, Permission, Role } from "node-appwrite";
 
-const endpoint = process.env.NEXT_PUBLIC_APPWRITE_ENDPOINT?.trim() || "https://cloud.appwrite.io/v1";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, "..");
+
+function loadEnvFile(filePath) {
+  if (!fs.existsSync(filePath)) return;
+  const content = fs.readFileSync(filePath, "utf8");
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eqIndex = line.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    let val = line.slice(eqIndex + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (process.env[key] === undefined || process.env[key] === "") {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadEnvFile(path.join(ROOT_DIR, ".env"));
+loadEnvFile(path.join(ROOT_DIR, ".env.local"));
+
+const endpoint =
+  process.env.NEXT_PUBLIC_APPWRITE_ENDPOINT?.trim() ||
+  "https://cloud.appwrite.io/v1";
 const projectId = process.env.NEXT_PUBLIC_APPWRITE_PROJECT_ID?.trim();
 const apiKey = process.env.APPWRITE_API_KEY?.trim();
-const databaseId = process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID?.trim() || "candlepulse_db";
+const databaseId =
+  process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID?.trim() || "candlepulse_db";
+const DATABASE_NAME = "CandlePulse Database";
 
 const COLLECTIONS = {
   users: process.env.NEXT_PUBLIC_APPWRITE_USERS_COLLECTION_ID?.trim() || "users",
-  settings: process.env.NEXT_PUBLIC_APPWRITE_SETTINGS_COLLECTION_ID?.trim() || "agent_settings",
+  settings:
+    process.env.NEXT_PUBLIC_APPWRITE_SETTINGS_COLLECTION_ID?.trim() ||
+    "agent_settings",
   credentials:
     process.env.NEXT_PUBLIC_APPWRITE_CREDENTIALS_COLLECTION_ID?.trim() ||
     "integration_credentials",
-  alerts: process.env.NEXT_PUBLIC_APPWRITE_ALERTS_COLLECTION_ID?.trim() || "alerts",
+  alerts:
+    process.env.NEXT_PUBLIC_APPWRITE_ALERTS_COLLECTION_ID?.trim() || "alerts",
   deliveries:
     process.env.NEXT_PUBLIC_APPWRITE_DELIVERIES_COLLECTION_ID?.trim() ||
     "notification_deliveries",
   webhookEvents:
     process.env.NEXT_PUBLIC_APPWRITE_WEBHOOK_EVENTS_COLLECTION_ID?.trim() ||
     "webhook_events",
-  health: process.env.NEXT_PUBLIC_APPWRITE_HEALTH_COLLECTION_ID?.trim() || "system_health",
-  audit: process.env.NEXT_PUBLIC_APPWRITE_AUDIT_COLLECTION_ID?.trim() || "audit_logs",
+  health:
+    process.env.NEXT_PUBLIC_APPWRITE_HEALTH_COLLECTION_ID?.trim() ||
+    "system_health",
+  audit:
+    process.env.NEXT_PUBLIC_APPWRITE_AUDIT_COLLECTION_ID?.trim() || "audit_logs",
 };
 
 if (!projectId || !apiKey) {
   console.error(
-    "Missing NEXT_PUBLIC_APPWRITE_PROJECT_ID or APPWRITE_API_KEY environment variables."
+    "[error] Missing NEXT_PUBLIC_APPWRITE_PROJECT_ID or APPWRITE_API_KEY.\n" +
+      "Set them in .env.local, .env, or shell environment variables before running npm run appwrite:init."
   );
   process.exit(1);
 }
 
-const client = new Client().setEndpoint(endpoint).setProject(projectId).setKey(apiKey);
+const client = new Client()
+  .setEndpoint(endpoint)
+  .setProject(projectId)
+  .setKey(apiKey);
 const databases = new Databases(client);
 
-async function ignoreConflict(fn, label) {
+function isConflictError(err) {
+  return (
+    err &&
+    (err.code === 409 ||
+      String(err.message || "").toLowerCase().includes("already exists") ||
+      String(err.message || "").toLowerCase().includes("already taken"))
+  );
+}
+
+async function ensureDatabase() {
   try {
-    await fn();
-    console.log(`[created] ${label}`);
+    const existing = await databases.get(databaseId);
+    console.log(
+      `[exists]  database '${existing.$id}' (name: "${existing.name}")`
+    );
+    return existing;
   } catch (err) {
-    if (err && (err.code === 409 || String(err.message).toLowerCase().includes("already exists"))) {
-      console.log(`[exists]  ${label}`);
-      return;
+    if (err?.code !== 404) {
+      throw new Error(
+        `Unable to inspect Appwrite database '${databaseId}': ${err?.message || err}`
+      );
+    }
+  }
+
+  // Check if a CandlePulse database already exists under another ID
+  const listRes = await databases.list();
+  const byName = listRes.databases.find(
+    (db) => db.name.toLowerCase() === DATABASE_NAME.toLowerCase()
+  );
+  if (byName && byName.$id !== databaseId) {
+    console.warn(
+      `[warn]    Found existing database named "${byName.name}" with ID '${byName.$id}', ` +
+        `while NEXT_PUBLIC_APPWRITE_DATABASE_ID is '${databaseId}'. ` +
+        `Update NEXT_PUBLIC_APPWRITE_DATABASE_ID=${byName.$id} if you want to reuse it.`
+    );
+  }
+
+  try {
+    const created = await databases.create(databaseId, DATABASE_NAME);
+    console.log(
+      `[created] database '${created.$id}' (name: "${created.name}")`
+    );
+    return created;
+  } catch (err) {
+    if (isConflictError(err)) {
+      const inspected = await databases.get(databaseId);
+      console.log(
+        `[exists]  database '${inspected.$id}' (name: "${inspected.name}")`
+      );
+      return inspected;
     }
     throw err;
   }
@@ -66,21 +156,50 @@ async function waitForAttributesAvailable(collectionId, keys) {
     if (pending.length === 0) return;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error(`Timed out waiting for attributes on collection ${collectionId}`);
-}
-
-async function ensureCollection(id, name, permissions, documentSecurity) {
-  await ignoreConflict(
-    () => databases.createCollection(databaseId, id, name, permissions, documentSecurity),
-    `collection ${id}`
+  throw new Error(
+    `Timed out waiting for attributes on collection '${collectionId}' to become available`
   );
 }
 
+async function ensureCollection(id, name, permissions, documentSecurity) {
+  try {
+    const existing = await databases.getCollection(databaseId, id);
+    console.log(`[exists]  collection '${existing.$id}'`);
+    return existing;
+  } catch (err) {
+    if (err?.code !== 404) throw err;
+  }
+
+  try {
+    const created = await databases.createCollection(
+      databaseId,
+      id,
+      name,
+      permissions,
+      documentSecurity
+    );
+    console.log(`[created] collection '${created.$id}'`);
+    return created;
+  } catch (err) {
+    if (isConflictError(err)) {
+      const existing = await databases.getCollection(databaseId, id);
+      console.log(`[exists]  collection '${existing.$id}'`);
+      return existing;
+    }
+    throw err;
+  }
+}
+
 async function ensureAttributesAndIndexes(collectionId, attributes, indexes) {
-  const keys = [];
+  const existingAttrsRes = await databases.listAttributes(databaseId, collectionId);
+  const existingAttrKeys = new Set(existingAttrsRes.attributes.map((a) => a.key));
+
+  const createdKeys = [];
   for (const attr of attributes) {
-    keys.push(attr.key);
-    await ignoreConflict(async () => {
+    if (existingAttrKeys.has(attr.key)) {
+      continue;
+    }
+    try {
       if (attr.type === "string") {
         await databases.createStringAttribute(
           databaseId,
@@ -123,24 +242,43 @@ async function ensureAttributesAndIndexes(collectionId, attributes, indexes) {
           attr.array ?? false
         );
       }
-    }, `${collectionId}.${attr.key}`);
+      createdKeys.push(attr.key);
+      console.log(`[created] attribute ${collectionId}.${attr.key}`);
+    } catch (err) {
+      if (!isConflictError(err)) throw err;
+    }
   }
 
-  await waitForAttributesAvailable(collectionId, keys);
+  if (createdKeys.length > 0) {
+    await waitForAttributesAvailable(databaseId, createdKeys);
+  } else {
+    // Ensure all expected attributes are available before verifying indexes
+    await waitForAttributesAvailable(
+      databaseId,
+      attributes.map((a) => a.key)
+    );
+  }
+
+  const existingIdxRes = await databases.listIndexes(databaseId, collectionId);
+  const existingIdxKeys = new Set(existingIdxRes.indexes.map((i) => i.key));
 
   for (const idx of indexes) {
-    await ignoreConflict(
-      () =>
-        databases.createIndex(
-          databaseId,
-          collectionId,
-          idx.key,
-          idx.type,
-          idx.attributes,
-          idx.orders
-        ),
-      `index ${collectionId}.${idx.key}`
-    );
+    if (existingIdxKeys.has(idx.key)) {
+      continue;
+    }
+    try {
+      await databases.createIndex(
+        databaseId,
+        collectionId,
+        idx.key,
+        idx.type,
+        idx.attributes,
+        idx.orders
+      );
+      console.log(`[created] index ${collectionId}.${idx.key}`);
+    } catch (err) {
+      if (!isConflictError(err)) throw err;
+    }
   }
 }
 
@@ -156,9 +294,12 @@ async function seedHealthBaseline() {
 
   const nowIso = new Date().toISOString();
   for (const [component, status] of components) {
-    await ignoreConflict(
-      () =>
-        databases.createDocument(
+    try {
+      await databases.getDocument(databaseId, COLLECTIONS.health, component);
+    } catch (err) {
+      if (err?.code !== 404) throw err;
+      try {
+        await databases.createDocument(
           databaseId,
           COLLECTIONS.health,
           component,
@@ -172,18 +313,20 @@ async function seedHealthBaseline() {
             updatedAt: nowIso,
           },
           [Permission.read(Role.users())]
-        ),
-      `seed system_health.${component}`
-    );
+        );
+        console.log(`[seeded]  system_health.${component}`);
+      } catch (createErr) {
+        if (!isConflictError(createErr)) throw createErr;
+      }
+    }
   }
 }
 
 async function main() {
-  console.log(`Provisioning Appwrite database '${databaseId}' at ${endpoint}...`);
-  await ignoreConflict(
-    () => databases.create(databaseId, databaseId),
-    `database ${databaseId}`
+  console.log(
+    `Verifying Appwrite project '${projectId}' (${endpoint}) for database '${databaseId}'...`
   );
+  await ensureDatabase();
 
   // 1. users (documentSecurity=true, per-user read permission)
   await ensureCollection(COLLECTIONS.users, "users", [], true);
@@ -204,7 +347,7 @@ async function main() {
     ]
   );
 
-  // 2. agent_settings (authenticated users can read; server SDK writes after admin verification)
+  // 2. agent_settings
   await ensureCollection(
     COLLECTIONS.settings,
     "agent_settings",
@@ -233,7 +376,7 @@ async function main() {
     [{ key: "uq_settings_userId", type: DatabasesIndexType.Unique, attributes: ["userId"] }]
   );
 
-  // 3. integration_credentials (STRICTLY server-only; zero client permissions)
+  // 3. integration_credentials (server-only)
   await ensureCollection(COLLECTIONS.credentials, "integration_credentials", [], true);
   await ensureAttributesAndIndexes(
     COLLECTIONS.credentials,
@@ -260,7 +403,7 @@ async function main() {
     ]
   );
 
-  // 4. alerts (documentSecurity=true, per-user read permission)
+  // 4. alerts
   await ensureCollection(COLLECTIONS.alerts, "alerts", [], true);
   await ensureAttributesAndIndexes(
     COLLECTIONS.alerts,
@@ -292,7 +435,7 @@ async function main() {
     ]
   );
 
-  // 5. notification_deliveries (documentSecurity=true, per-user read permission)
+  // 5. notification_deliveries
   await ensureCollection(COLLECTIONS.deliveries, "notification_deliveries", [], true);
   await ensureAttributesAndIndexes(
     COLLECTIONS.deliveries,
@@ -346,7 +489,7 @@ async function main() {
     ]
   );
 
-  // 7. system_health (authenticated users can read live status)
+  // 7. system_health
   await ensureCollection(
     COLLECTIONS.health,
     "system_health",
@@ -385,10 +528,12 @@ async function main() {
   );
 
   await seedHealthBaseline();
-  console.log("Appwrite database provisioning completed successfully.");
+  console.log(
+    `\nVerified database '${databaseId}' and all ${Object.keys(COLLECTIONS).length} collections successfully.`
+  );
 }
 
 main().catch((err) => {
-  console.error("Appwrite provisioning failed:", err);
+  console.error("[error] Appwrite provisioning failed:", err?.message || err);
   process.exit(1);
 });

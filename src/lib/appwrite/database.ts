@@ -9,6 +9,7 @@ import {
   type NotificationChannel,
   type SystemComponent,
 } from "@candlepulse/core";
+import { isDatabaseOrCollectionMissingError } from "./auth";
 import { getAppwritePublicConfig } from "./config";
 import { getAppwriteAdminServices } from "./server";
 
@@ -116,7 +117,12 @@ export async function resolvePrimaryOwnerUserId(): Promise<string> {
 
 export async function getAgentSettingsForUser(
   userId?: string
-): Promise<{ docId: string | null; ownerUserId: string; settings: AgentSettingsConfig }> {
+): Promise<{
+  docId: string | null;
+  ownerUserId: string;
+  settings: AgentSettingsConfig;
+  dbWarning?: string | null;
+}> {
   const cfg = getAppwritePublicConfig();
   const { databases } = getAppwriteAdminServices();
 
@@ -124,19 +130,36 @@ export async function getAgentSettingsForUser(
     ? [Query.equal("userId", userId), Query.limit(1)]
     : [Query.limit(1)];
 
-  let res = await databases.listDocuments(
-    cfg.databaseId,
-    cfg.collections.settings,
-    queries
-  );
-
-  if (res.documents.length === 0 && userId) {
-    // Fallback to global/admin settings if user-specific settings not yet created
+  let res;
+  try {
     res = await databases.listDocuments(
       cfg.databaseId,
       cfg.collections.settings,
-      [Query.limit(1)]
+      queries
     );
+
+    if (res.documents.length === 0 && userId) {
+      // Fallback to global/admin settings if user-specific settings not yet created
+      res = await databases.listDocuments(
+        cfg.databaseId,
+        cfg.collections.settings,
+        [Query.limit(1)]
+      );
+    }
+  } catch (err) {
+    if (isDatabaseOrCollectionMissingError(err)) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Database '${cfg.databaseId}' or settings collection not found`;
+      return {
+        docId: null,
+        ownerUserId: userId || "system",
+        settings: { ...DEFAULT_AGENT_SETTINGS },
+        dbWarning: msg,
+      };
+    }
+    throw err;
   }
 
   const doc = res.documents[0];
@@ -433,12 +456,19 @@ export async function upsertSystemHealthDoc(params: {
 export async function listSystemHealthDocs(): Promise<AppwriteHealthDoc[]> {
   const cfg = getAppwritePublicConfig();
   const { databases } = getAppwriteAdminServices();
-  const res = await databases.listDocuments(
-    cfg.databaseId,
-    cfg.collections.health,
-    [Query.limit(20)]
-  );
-  return res.documents as unknown as AppwriteHealthDoc[];
+  try {
+    const res = await databases.listDocuments(
+      cfg.databaseId,
+      cfg.collections.health,
+      [Query.limit(20)]
+    );
+    return res.documents as unknown as AppwriteHealthDoc[];
+  } catch (err) {
+    if (isDatabaseOrCollectionMissingError(err)) {
+      return [];
+    }
+    throw err;
+  }
 }
 
 export async function listUserAlertsWithDeliveries(params: {
@@ -455,27 +485,41 @@ export async function listUserAlertsWithDeliveries(params: {
     Query.limit(params.limit),
   ];
 
-  const alertsRes = await databases.listDocuments(
-    cfg.databaseId,
-    cfg.collections.alerts,
-    queries
-  );
+  let alertsRes;
+  try {
+    alertsRes = await databases.listDocuments(
+      cfg.databaseId,
+      cfg.collections.alerts,
+      queries
+    );
+  } catch (err) {
+    if (isDatabaseOrCollectionMissingError(err)) {
+      return [];
+    }
+    throw err;
+  }
 
   const alerts = alertsRes.documents as unknown as AppwriteAlertDoc[];
   if (alerts.length === 0) return [];
 
   const alertIds = alerts.map((a) => a.$id);
-  const deliveriesRes = await databases.listDocuments(
-    cfg.databaseId,
-    cfg.collections.deliveries,
-    [
-      Query.equal("userId", params.userId),
-      Query.equal("alertId", alertIds),
-      Query.limit(250),
-    ]
-  );
-
-  const deliveries = deliveriesRes.documents as unknown as AppwriteDeliveryDoc[];
+  let deliveries: AppwriteDeliveryDoc[] = [];
+  try {
+    const deliveriesRes = await databases.listDocuments(
+      cfg.databaseId,
+      cfg.collections.deliveries,
+      [
+        Query.equal("userId", params.userId),
+        Query.equal("alertId", alertIds),
+        Query.limit(250),
+      ]
+    );
+    deliveries = deliveriesRes.documents as unknown as AppwriteDeliveryDoc[];
+  } catch (err) {
+    if (!isDatabaseOrCollectionMissingError(err)) {
+      throw err;
+    }
+  }
   const byAlert = new Map<string, AppwriteDeliveryDoc[]>();
   for (const d of deliveries) {
     const list = byAlert.get(d.alertId) ?? [];

@@ -23,10 +23,11 @@ export async function GET(): Promise<Response> {
   const auth = await requireUser();
   if (!auth.ok) return auth.response;
 
-  const [{ settings }, healthDocs] = await Promise.all([
+  const [settingsResult, healthDocs] = await Promise.all([
     getAgentSettingsForUser(auth.ctx.userId),
     listSystemHealthDocs(),
   ]);
+  const { settings, dbWarning } = settingsResult;
 
   const nowMs = Date.now();
   const schedule = evaluateTradingSchedule(nowMs, settings);
@@ -63,6 +64,8 @@ export async function GET(): Promise<Response> {
   );
   const workerOnline = workerHealth?.effective_status === "healthy";
 
+  const warning = auth.ctx.dbWarning || dbWarning;
+
   return NextResponse.json({
     settings,
     schedule,
@@ -70,5 +73,6 @@ export async function GET(): Promise<Response> {
     telemetry: workerOnline ? (workerHealth?.metadata ?? null) : null,
     systemHealth: normalizedHealth,
     serverTimeMs: nowMs,
+    ...(warning ? { databaseWarning: warning } : {}),
   });
 }

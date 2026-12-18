@@ -23,6 +23,12 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
+  let userId = "";
+  let userEmail = parsed.data.email;
+  let userName = "";
+  let userLabels: string[] = [];
+  let sessionSecret = "";
+
   try {
     const { users } = getAppwriteAdminServices();
     const displayName =
@@ -35,38 +41,13 @@ export async function POST(request: Request): Promise<Response> {
       parsed.data.password,
       displayName
     );
-
-    const profile = await ensureUserProfile({
-      userId: user.$id,
-      email: user.email,
-      name: user.name,
-      labels: user.labels,
-    });
+    userId = user.$id;
+    userEmail = user.email;
+    userName = user.name;
+    userLabels = Array.isArray(user.labels) ? user.labels : [];
 
     const session = await users.createSession(user.$id);
-
-    const response = NextResponse.json(
-      {
-        ok: true,
-        user: {
-          userId: user.$id,
-          email: profile.email,
-          name: profile.name,
-          role: profile.role,
-        },
-      },
-      { status: 201 }
-    );
-
-    response.cookies.set(SESSION_COOKIE_NAME, session.secret, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 30,
-    });
-
-    return response;
+    sessionSecret = session.secret;
   } catch (err) {
     const code = (err as { code?: number })?.code;
     const msg =
@@ -76,4 +57,36 @@ export async function POST(request: Request): Promise<Response> {
       { status: code === 409 ? 409 : 400 }
     );
   }
+
+  // Provision profile doc safely without rolling back valid Appwrite Auth session
+  const profile = await ensureUserProfile({
+    userId,
+    email: userEmail,
+    name: userName,
+    labels: userLabels,
+  });
+
+  const response = NextResponse.json(
+    {
+      ok: true,
+      user: {
+        userId,
+        email: profile.email,
+        name: profile.name,
+        role: profile.role,
+      },
+      ...(profile.dbWarning ? { databaseWarning: profile.dbWarning } : {}),
+    },
+    { status: 201 }
+  );
+
+  response.cookies.set(SESSION_COOKIE_NAME, sessionSecret, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  });
+
+  return response;
 }

@@ -19,6 +19,7 @@ interface TerminalClientProps {
   initialMarket: DashboardMarketPayload;
   initialAlerts: AlertRow[];
   initialStats: DashboardStatisticsPayload;
+  databaseWarning?: string | null;
 }
 
 export function TerminalClient({
@@ -27,6 +28,7 @@ export function TerminalClient({
   initialMarket,
   initialAlerts,
   initialStats,
+  databaseWarning,
 }: TerminalClientProps) {
   const [market, setMarket] = useState<DashboardMarketPayload>(initialMarket);
   const [alerts, setAlerts] = useState<AlertRow[]>(initialAlerts);
@@ -126,6 +128,16 @@ export function TerminalClient({
       />
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+        {databaseWarning && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+            <strong>Appwrite Database Setup Required:</strong> {databaseWarning} — Run{" "}
+            <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-amber-100">
+              npm run appwrite:init
+            </code>{" "}
+            to create <code className="font-mono">candlepulse_db</code> and its collections.
+          </div>
+        )}
+
         {actionError && (
           <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
             {actionError}
