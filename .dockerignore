@@ -1,0 +1,8 @@
+node_modules
+.next
+worker/dist
+.env
+.env.*
+!.env.example
+.git
+tests
