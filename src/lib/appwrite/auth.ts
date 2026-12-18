@@ -177,7 +177,7 @@ export async function ensureUserProfile(params: {
 /**
  * Validates the Appwrite session cookie on the server via `account.get()`.
  * Authentication succeeds independently of database initialization; profile
- * lookup degrades gracefully with `dbWarning` if `candlepulse_db` is missing.
+ * lookup degrades gracefully with `dbWarning` if the configured database is missing.
  */
 export async function getAuthenticatedContext(): Promise<AuthenticatedContext | null> {
   try {

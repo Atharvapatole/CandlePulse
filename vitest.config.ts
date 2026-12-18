@@ -14,8 +14,8 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
-      "@candlepulse/core": path.resolve(__dirname, "./packages/core/src/index.ts"),
       "@candlepulse/core/client": path.resolve(__dirname, "./packages/core/src/client.ts"),
+      "@candlepulse/core": path.resolve(__dirname, "./packages/core/src/index.ts"),
     },
   },
 });

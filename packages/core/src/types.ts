@@ -177,6 +177,9 @@ export interface MarketTelemetrySnapshot {
   monitoringEnabled: boolean;
 }
 
+export const DEFAULT_APPWRITE_DATABASE_ID = "6b2522970033e7d4a268";
+export const DEFAULT_APPWRITE_DATABASE_NAME = "candlepulse_db";
+
 export const DEFAULT_AGENT_SETTINGS: AgentSettingsConfig = {
   symbol: "BTCUSDT",
   exchange: "BINANCE_SPOT",

@@ -1,7 +1,13 @@
+import {
+  DEFAULT_APPWRITE_DATABASE_ID,
+  DEFAULT_APPWRITE_DATABASE_NAME,
+} from "@candlepulse/core/client";
+
 export interface AppwritePublicConfig {
   endpoint: string;
   projectId: string;
   databaseId: string;
+  databaseName: string;
   collections: {
     users: string;
     settings: string;
@@ -22,7 +28,9 @@ export function getAppwritePublicConfig(): AppwritePublicConfig {
       "https://cloud.appwrite.io/v1",
     projectId: process.env.NEXT_PUBLIC_APPWRITE_PROJECT_ID?.trim() || "",
     databaseId:
-      process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID?.trim() || "candlepulse_db",
+      process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID?.trim() ||
+      DEFAULT_APPWRITE_DATABASE_ID,
+    databaseName: DEFAULT_APPWRITE_DATABASE_NAME,
     collections: {
       users:
         process.env.NEXT_PUBLIC_APPWRITE_USERS_COLLECTION_ID?.trim() || "users",

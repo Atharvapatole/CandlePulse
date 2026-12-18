@@ -1,6 +1,7 @@
 import { Client, Databases, Permission, Query, Role } from "node-appwrite";
 import {
   DEFAULT_AGENT_SETTINGS,
+  DEFAULT_APPWRITE_DATABASE_ID,
   decryptJson,
   sha256Hex,
   type AgentSettingsConfig,
@@ -75,7 +76,7 @@ export class WorkerDatabase {
       databaseId:
         collections?.databaseId ||
         process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID?.trim() ||
-        "candlepulse_db",
+        DEFAULT_APPWRITE_DATABASE_ID,
       users:
         collections?.users ||
         process.env.NEXT_PUBLIC_APPWRITE_USERS_COLLECTION_ID?.trim() ||

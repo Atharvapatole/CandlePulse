@@ -86,7 +86,7 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
     vi.clearAllMocks();
     process.env.NEXT_PUBLIC_APPWRITE_ENDPOINT = "https://cloud.appwrite.io/v1";
     process.env.NEXT_PUBLIC_APPWRITE_PROJECT_ID = "test-project";
-    process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID = "candlepulse_db";
+    process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID = "6b2522970033e7d4a268";
   });
 
   it("1. Appwrite registration creates user, assigns first admin role, and sets httpOnly session cookie", async () => {
@@ -283,24 +283,24 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
     expect(mockRealtimeSubscribe).toHaveBeenCalledTimes(1);
     const [channels, callback] = mockRealtimeSubscribe.mock.calls[0];
     expect(channels).toContain(
-      "databases.candlepulse_db.collections.alerts.documents"
+      "databases.6b2522970033e7d4a268.collections.alerts.documents"
     );
     expect(channels).toContain(
-      "databases.candlepulse_db.collections.notification_deliveries.documents"
+      "databases.6b2522970033e7d4a268.collections.notification_deliveries.documents"
     );
     expect(channels).toContain(
-      "databases.candlepulse_db.collections.system_health.documents"
+      "databases.6b2522970033e7d4a268.collections.system_health.documents"
     );
 
     callback({
-      channels: ["databases.candlepulse_db.collections.alerts.documents"],
+      channels: ["databases.6b2522970033e7d4a268.collections.alerts.documents"],
       events: ["databases.*.collections.*.documents.*.create"],
       payload: {},
       timestamp: new Date().toISOString(),
     });
     callback({
       channels: [
-        "databases.candlepulse_db.collections.notification_deliveries.documents",
+        "databases.6b2522970033e7d4a268.collections.notification_deliveries.documents",
       ],
       events: ["databases.*.collections.*.documents.*.update"],
       payload: {},
@@ -317,7 +317,7 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
 
   it("13. Health endpoint reports worker OFFLINE when Appwrite heartbeat is stale", async () => {
     const staleTimestamp = new Date(Date.now() - 120_000).toISOString();
-    mockDatabasesGet.mockResolvedValueOnce({ $id: "candlepulse_db" });
+    mockDatabasesGet.mockResolvedValueOnce({ $id: "6b2522970033e7d4a268" });
     mockListDocuments.mockResolvedValueOnce({
       total: 1,
       documents: [
@@ -343,7 +343,7 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
     expect(json.marketWorker).toBe("offline");
   });
 
-  it("14. Login succeeds and sets session cookie even when database 'candlepulse_db' does not exist", async () => {
+  it("14. Login succeeds and sets session cookie even when database is unavailable", async () => {
     mockPublicCreateEmailSession.mockResolvedValueOnce({
       $id: "sess-db-missing",
       userId: "user-auth-only",
@@ -358,7 +358,7 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
     mockGetDocument.mockRejectedValueOnce({
       code: 404,
       type: "database_not_found",
-      message: "Database with the requested ID 'candlepulse_db' could not be found.",
+      message: "Database with the requested ID '6b2522970033e7d4a268' could not be found.",
     });
 
     const { POST: login } = await import("../src/app/api/auth/login/route");
@@ -378,7 +378,7 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
     expect(json.ok).toBe(true);
     expect(json.user.userId).toBe("user-auth-only");
     expect(json.user.role).toBe("admin");
-    expect(json.databaseWarning).toContain("candlepulse_db");
+    expect(json.databaseWarning).toContain("6b2522970033e7d4a268");
     expect(res.headers.get("set-cookie")).toContain(
       `${SESSION_COOKIE_NAME}=auth-only-secret`
     );
@@ -398,14 +398,14 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
     mockGetDocument.mockRejectedValueOnce({
       code: 404,
       type: "database_not_found",
-      message: "Database with the requested ID 'candlepulse_db' could not be found.",
+      message: "Database with the requested ID '6b2522970033e7d4a268' could not be found.",
     });
 
     const ctxMissingDb = await getAuthenticatedContext();
     expect(ctxMissingDb).not.toBeNull();
     expect(ctxMissingDb?.userId).toBe("user-auth-only");
     expect(ctxMissingDb?.profileSynced).toBe(false);
-    expect(ctxMissingDb?.dbWarning).toContain("candlepulse_db");
+    expect(ctxMissingDb?.dbWarning).toContain("6b2522970033e7d4a268");
 
     // Case B: DB exists, user profile doc missing -> creates doc securely
     mockCookieGet.mockReturnValueOnce({ value: "valid-secret" });
@@ -428,5 +428,15 @@ describe("Appwrite Auth, Atomic Alerts, Isolation & Realtime (Migration Suite)",
     expect(ctxCreatedDoc?.profileSynced).toBe(true);
     expect(ctxCreatedDoc?.role).toBe("viewer");
     expect(mockCreateDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it("16. Centralized Appwrite config and WorkerDatabase default to database ID 6b2522970033e7d4a268", async () => {
+    delete process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID;
+    const { getAppwritePublicConfig } = await import("../src/lib/appwrite/config");
+    const { WorkerDatabase } = await import("../worker/src/database");
+
+    expect(getAppwritePublicConfig().databaseId).toBe("6b2522970033e7d4a268");
+    const workerDb = new WorkerDatabase("https://cloud.appwrite.io/v1", "proj", "key");
+    expect(workerDb.cols.databaseId).toBe("6b2522970033e7d4a268");
   });
 });

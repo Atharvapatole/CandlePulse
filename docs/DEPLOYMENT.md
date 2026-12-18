@@ -21,18 +21,19 @@ CandlePulse uses **Appwrite** (Cloud initially, or self-hosted Appwrite via Dock
 
 ---
 
-## 2. Provision Appwrite Database (`candlepulse_db`)
+## 2. Provision Appwrite Collections (Database Name: `candlepulse_db`)
 
-Run the idempotent provisioning script once against your Appwrite project:
+If you already created a database named `candlepulse_db` in the Appwrite Console, copy its **Database ID** from Appwrite Console and set `NEXT_PUBLIC_APPWRITE_DATABASE_ID=<your-database-id>` before running the provisioning script:
 
 ```bash
 NEXT_PUBLIC_APPWRITE_ENDPOINT=https://cloud.appwrite.io/v1 \
 NEXT_PUBLIC_APPWRITE_PROJECT_ID=<your-project-id> \
+NEXT_PUBLIC_APPWRITE_DATABASE_ID=<your-database-id> \
 APPWRITE_API_KEY=<your-server-api-key> \
 npm run appwrite:init
 ```
 
-This creates database `candlepulse_db` and 8 collections with attributes, indexes, and permissions:
+The script recognizes your existing database without creating duplicates and verifies/creates only missing collections, attributes, and indexes inside that database:
 1. `users` (`documentSecurity: true`, per-user `read(user:<id>)`, unique index on `userId`, indexes on `role`, `email`)
 2. `agent_settings` (`documentSecurity: true`, `read(users)`, server-only writes, unique index on `userId`)
 3. `integration_credentials` (`documentSecurity: true`, `[]` client permissions — strictly server-only, unique index on `[userId, provider]`)
@@ -50,7 +51,7 @@ This creates database `candlepulse_db` and 8 collections with attributes, indexe
 2. Configure Environment Variables in Vercel:
    - `NEXT_PUBLIC_APPWRITE_ENDPOINT`
    - `NEXT_PUBLIC_APPWRITE_PROJECT_ID`
-   - `NEXT_PUBLIC_APPWRITE_DATABASE_ID=candlepulse_db`
+   - `NEXT_PUBLIC_APPWRITE_DATABASE_ID=<your-appwrite-database-id>`
    - `NEXT_PUBLIC_APPWRITE_USERS_COLLECTION_ID=users`
    - `NEXT_PUBLIC_APPWRITE_SETTINGS_COLLECTION_ID=agent_settings`
    - `NEXT_PUBLIC_APPWRITE_CREDENTIALS_COLLECTION_ID=integration_credentials`

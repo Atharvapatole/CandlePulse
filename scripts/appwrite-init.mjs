@@ -3,8 +3,8 @@
  * Idempotent Appwrite Database, Collection, Attribute, Index & Seed Provisioning Script.
  *
  * - Loads .env and .env.local automatically (without overwriting explicit env vars)
- * - Checks whether database `candlepulse_db` exists; creates it with name
- *   "CandlePulse Database" if missing, or inspects existing DB on 409/hit
+ * - Checks whether the configured Appwrite database ID exists (or finds existing
+ *   database named `candlepulse_db`); never creates a duplicate database
  * - Checks each of the 8 required collections; creates only missing collections,
  *   attributes, and indexes without deleting or modifying existing data
  * - Seeds baseline `system_health` documents if missing
@@ -51,9 +51,9 @@ const endpoint =
   "https://cloud.appwrite.io/v1";
 const projectId = process.env.NEXT_PUBLIC_APPWRITE_PROJECT_ID?.trim();
 const apiKey = process.env.APPWRITE_API_KEY?.trim();
-const databaseId =
-  process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID?.trim() || "candlepulse_db";
-const DATABASE_NAME = "CandlePulse Database";
+let databaseId =
+  process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID?.trim() || "6b2522970033e7d4a268";
+const DATABASE_NAME = "candlepulse_db";
 
 const COLLECTIONS = {
   users: process.env.NEXT_PUBLIC_APPWRITE_USERS_COLLECTION_ID?.trim() || "users",
@@ -116,17 +116,17 @@ async function ensureDatabase() {
     }
   }
 
-  // Check if a CandlePulse database already exists under another ID
+  // Check if a database named 'candlepulse_db' already exists under another ID
   const listRes = await databases.list();
   const byName = listRes.databases.find(
     (db) => db.name.toLowerCase() === DATABASE_NAME.toLowerCase()
   );
-  if (byName && byName.$id !== databaseId) {
-    console.warn(
-      `[warn]    Found existing database named "${byName.name}" with ID '${byName.$id}', ` +
-        `while NEXT_PUBLIC_APPWRITE_DATABASE_ID is '${databaseId}'. ` +
-        `Update NEXT_PUBLIC_APPWRITE_DATABASE_ID=${byName.$id} if you want to reuse it.`
+  if (byName) {
+    databaseId = byName.$id;
+    console.log(
+      `[exists]  Recognized existing database '${byName.name}' with ID '${byName.$id}'. Using it without creating a duplicate.`
     );
+    return byName;
   }
 
   try {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { getAppwritePublicConfig } from "@/lib/appwrite/config";
 import { subscribeToDashboardRealtime } from "@/lib/appwrite/realtime";
 import { AgentControlPanel } from "./AgentControlPanel";
 import { DashboardHeader } from "./Header";
@@ -36,6 +37,7 @@ export function TerminalClient({
   const [toggling, setToggling] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const databaseId = getAppwritePublicConfig().databaseId;
 
   const refreshAll = useCallback(async () => {
     try {
@@ -134,7 +136,7 @@ export function TerminalClient({
             <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-amber-100">
               npm run appwrite:init
             </code>{" "}
-            to create <code className="font-mono">candlepulse_db</code> and its collections.
+            to verify Appwrite database (<code className="font-mono">{databaseId}</code>) and its collections.
           </div>
         )}
 
