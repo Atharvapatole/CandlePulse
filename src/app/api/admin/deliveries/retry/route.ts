@@ -1,17 +1,13 @@
 import { NextResponse } from "next/server";
-import { Timestamp } from "firebase-admin/firestore";
 import { z } from "zod";
-import { getFirebaseAdminFirestore } from "@/lib/firebase/admin";
-import {
-  FIRESTORE_COLLECTIONS,
-  requireAdmin,
-  writeAuditLog,
-} from "@/lib/firebase/auth";
+import { api } from "@convex/_generated/api";
+import { requireAdmin } from "@/lib/convex/auth";
+import { fetchMutation } from "@/lib/convex/server";
 
 export const dynamic = "force-dynamic";
 
 const retrySchema = z.object({
-  deliveryId: z.string().min(4).max(64),
+  deliveryId: z.string().min(4).max(128),
 });
 
 export async function POST(request: Request): Promise<Response> {
@@ -24,47 +20,20 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Invalid deliveryId" }, { status: 400 });
   }
 
-  const db = getFirebaseAdminFirestore();
-  const ref = db
-    .collection(FIRESTORE_COLLECTIONS.deliveries)
-    .doc(parsed.data.deliveryId);
-  const snap = await ref.get();
-
-  if (!snap.exists) {
-    return NextResponse.json(
-      { error: "Delivery record not found" },
-      { status: 404 }
+  try {
+    const res = await fetchMutation(
+      api.alerts.retryDelivery,
+      { deliveryId: parsed.data.deliveryId },
+      { token: auth.ctx.token }
     );
+    return NextResponse.json(res);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to queue retry";
+    const status = msg.includes("Forbidden")
+      ? 403
+      : msg.includes("not found")
+        ? 404
+        : 400;
+    return NextResponse.json({ error: msg }, { status });
   }
-
-  const existing = snap.data() || {};
-  if (existing.userId && existing.userId !== auth.ctx.userId) {
-    return NextResponse.json(
-      { error: "Forbidden: cannot retry another user's delivery" },
-      { status: 403 }
-    );
-  }
-
-  const attemptCount = Number(existing.attemptCount || 0);
-  const maxAttempts = Number(existing.maxAttempts || 5);
-  const nextMax = Math.max(maxAttempts, attemptCount + 1);
-  const now = Timestamp.now();
-
-  await ref.update({
-    status: "pending",
-    maxAttempts: nextMax,
-    nextRetryAt: now,
-    lastError: null,
-    errorCode: null,
-    updatedAt: now,
-  });
-
-  await writeAuditLog({
-    userId: auth.ctx.userId,
-    action: "MANUAL_RETRY_DELIVERY",
-    resource: "notification_deliveries",
-    metadata: { deliveryId: snap.id, channel: existing.channel },
-  });
-
-  return NextResponse.json({ ok: true, queued: true });
 }

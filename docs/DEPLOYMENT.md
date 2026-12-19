@@ -1,75 +1,88 @@
-# CandlePulse Cloud & Firebase Deployment Guide
+# CandlePulse Cloud, Convex & Vercel Deployment Guide
 
-CandlePulse uses **Google Firebase** (compatible with the **Spark Free Plan**) for Authentication, Cloud Firestore, and Realtime snapshot listeners, with **Vercel** hosting the Next.js frontend/APIs and an independent **Docker / OCI VM** running the persistent Binance market worker.
-
-> **Spark Plan Compatibility**: CandlePulse does **not** require Firebase Cloud Functions or paid extensions. All server-side webhooks, session cookies, and encrypted API routes run on Vercel, and the persistent Binance WebSocket worker runs in Docker on an independent cloud VM.
+CandlePulse uses **Convex** as its sole database, backend function engine, real-time subscription layer, and authentication backend (`@convex-dev/auth`), with **Vercel** hosting the Next.js frontend/API routes and an independent **Docker / OCI VM** running the persistent Binance market worker.
 
 ---
 
-## 1. Firebase Console Setup (Spark Plan)
+## 1. Create and Configure Your Convex Project
 
-1. Go to [Firebase Console](https://console.firebase.google.com/) and create (or select) your project.
-2. **Enable Firebase Authentication**:
-   - Navigate to **Build → Authentication → Get started**.
-   - Under **Sign-in method**, enable **Email/Password**.
-   - Under **Settings → Authorized domains**, add your Vercel domain (e.g., `candlepulse.vercel.app`) and `localhost`.
-3. **Create Cloud Firestore**:
-   - Navigate to **Build → Firestore Database → Create database**.
-   - Choose **Start in production mode** and select your preferred region.
-4. **Register a Web App (Frontend Keys)**:
-   - Under **Project Settings → General → Your apps**, click **Add app → Web (`</>`)**.
-   - Copy `apiKey`, `authDomain`, `projectId`, `storageBucket`, `messagingSenderId`, and `appId` into the `NEXT_PUBLIC_FIREBASE_*` environment variables.
-5. **Generate a Service Account Key (Server & Worker Keys)**:
-   - Under **Project Settings → Service accounts**, click **Generate new private key**.
-   - Extract `project_id`, `client_email`, and `private_key` into `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`.
-   - **Never commit the JSON key file to GitHub or expose it to `NEXT_PUBLIC_*` variables.**
-
----
-
-## 2. Deploy Firestore Rules, Composite Indexes & Baseline Health
-
-1. Run the verification & seed script:
+1. Install dependencies locally:
    ```bash
-   npm run firebase:init
+   npm install
    ```
-2. Deploy Security Rules ([firestore.rules](file:///d:/CANDLE_PULSE/firestore.rules)) and Composite Indexes ([firestore.indexes.json](file:///d:/CANDLE_PULSE/firestore.indexes.json)) via Firebase CLI (or paste them in Firebase Console → Firestore → Rules / Indexes):
+2. Log in and link/create a Convex project:
    ```bash
-   npx firebase-tools deploy --only firestore:rules,firestore:indexes
+   npx convex login
+   npx convex dev --once
+   ```
+   Or create a project at [dashboard.convex.dev](https://dashboard.convex.dev) and deploy production functions later using `CONVEX_DEPLOY_KEY` (`npx convex deploy`).
+3. **Generate `@convex-dev/auth` JWT Signing Keys**:
+   Run the helper inside your Convex project (or `@convex-dev/auth` key generator):
+   ```bash
+   npx @convex-dev/auth
+   ```
+   This configures `JWT_PRIVATE_KEY` and `JWKS` in your Convex environment. Also set `SITE_URL` and `WORKER_SECRET` on your Convex deployment:
+   ```bash
+   npx convex env set SITE_URL "https://your-candlepulse-domain.vercel.app"
+   npx convex env set WORKER_SECRET "<your-32+-char-random-worker-secret>"
+   # Optional: Resend API key for password reset verification codes
+   npx convex env set AUTH_RESEND_KEY "<re_...>"
+   ```
+4. **Deploy Convex schema and functions to production**:
+   ```bash
+   npm run convex:deploy
    ```
 
-### Firestore Collections
+### Convex Schema Tables (`convex/schema.ts`)
 
-| Collection | Document ID | Client Read | Client Write | Purpose |
-|---|---|---|---|---|
-| `users` | Firebase UID | Own `uid` | Denied (Admin SDK) | User profile & RBAC `role` |
-| `agent_settings` | User UID | Own `uid` | Admin owner update only | Trading schedule & channel flags |
-| `integration_credentials` | `sha256(uid:provider)` | Denied | Denied (Admin SDK) | AES-256-GCM encrypted WhatsApp/Telegram secrets |
-| `alerts` | `sha256(eventKey)` | Own `userId` | Denied (Admin SDK) | Deduplicated BTC 1H BUY/SELL breakouts |
-| `notification_deliveries` | `sha256(alertId:channel)` | Own `userId` | Denied (Admin SDK) | Primary WhatsApp & fallback Telegram tracking |
-| `webhook_events` | `sha256(provider:eventId)` | Denied | Denied (Admin SDK) | Meta webhook deduplication |
-| `system_health` | Component name | Authenticated | Denied (Admin SDK) | Live worker, Binance WS & API health |
-| `audit_logs` | Auto ID | Denied | Denied (Admin SDK) | Security & admin change log |
-
----
-
-## 3. Vercel Deployment (Next.js Dashboard + API + Meta Webhook)
-
-1. Push the repository to GitHub and import into **Vercel** (`Framework Preset: Next.js`, Root Directory: `.`).
-2. Add all `NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, `APP_ENCRYPTION_KEY` (must match worker), `NEXT_PUBLIC_APP_URL`, `META_GRAPH_API_VERSION=v22.0`, and `BINANCE_WS_URL` variables in Vercel.
-3. Deploy and verify `https://<your-vercel-domain>/api/health`.
+| Table | Purpose | Access Pattern |
+|---|---|---|
+| `...authTables` (`users`, `authSessions`, etc.) | `@convex-dev/auth` identities, sessions, roles (`admin` / `viewer`) | Authenticated viewer / first-user admin assignment |
+| `agentSettings` | Symbol, exchange, IST schedule, monitoring & channel toggles | Read authenticated; admin mutation |
+| `integrationCredentials` | AES-256-GCM encrypted WhatsApp & Telegram secrets | Server-only (`WORKER_SECRET`), never sent to browser |
+| `alerts` | Deduplicated BTC 1H BUY/SELL breakout records (`by_eventKey`) | User-scoped queries; atomic worker mutation |
+| `notificationDeliveries` | WhatsApp & Telegram fallback queue, retries, statuses | User-scoped queries; worker & Meta webhook updates |
+| `webhookEvents` | Meta WhatsApp webhook event deduplication | Server-only (`WORKER_SECRET`) |
+| `systemHealth` | Live status & heartbeats for `market_worker`, `binance_ws`, `convex_db`, APIs | Reactive dashboard query; worker heartbeat mutation |
+| `auditLogs` | Security & admin change audit trail | Server audit log helper |
 
 ---
 
-## 4. Persistent Market Worker Deployment (Oracle Cloud Always Free / Docker)
+## 2. Fresh Vercel Deployment (Next.js Dashboard + API + Meta Webhook)
 
-1. Provision an **Oracle Cloud Always Free** VM (`VM.Standard.E2.1.Micro` or `VM.Standard.A1.Flex`, Ubuntu 22.04/24.04) — or low-cost alternatives like Hetzner CX22 (~€3.79/mo) / DigitalOcean ($4–$6/mo).
-2. Allow outbound TCP `443` and `9443` to `stream.binance.com`, `api.binance.com`, `firestore.googleapis.com`, `identitytoolkit.googleapis.com`, `graph.facebook.com`, and `api.telegram.org`. Keep port `8080` bound to `127.0.0.1`.
-3. Create `.env` (`chmod 600 .env`) with `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, `APP_ENCRYPTION_KEY`, and `NEXT_PUBLIC_APP_URL`, then run:
+1. Push the updated repository to GitHub (`main` branch).
+2. In **Vercel**, create a **New Project** and import your GitHub repository (`Framework Preset: Next.js`, Root Directory: `.`, Build Command: `npm run build` or `npx convex deploy --cmd 'npm run build'` if deploying Convex from Vercel).
+3. Configure these **Environment Variables** in Vercel:
+   - `NEXT_PUBLIC_CONVEX_URL` — your production Convex URL (e.g. `https://<deployment>.convex.cloud`)
+   - `NEXT_PUBLIC_APP_URL` — your new Vercel production URL (e.g. `https://candlepulse-xxx.vercel.app`)
+   - `APP_ENCRYPTION_KEY` — 32-byte hex or base64 master key (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`)
+   - `WORKER_SECRET` — **exact same** `WORKER_SECRET` configured in your Convex deployment (`npx convex env set WORKER_SECRET ...`)
+   - `CONVEX_DEPLOY_KEY` — *(only if running `npx convex deploy` inside Vercel CI builds; keep secret, never `NEXT_PUBLIC_*`)*
+   - `BINANCE_WS_URL=wss://stream.binance.com:9443/ws/btcusdt@trade`
+   - `BINANCE_REST_URL=https://api.binance.com`
+   - `META_GRAPH_API_VERSION=v22.0`
+4. Deploy and verify `https://<your-vercel-domain>/api/health`.
+5. Update `SITE_URL` in your Convex deployment (`npx convex env set SITE_URL "https://<your-vercel-domain>"`) so `@convex-dev/auth` tokens match your production origin.
+
+---
+
+## 3. Persistent Market Worker Deployment (Oracle Cloud Always Free / Docker)
+
+1. Provision an **Oracle Cloud Always Free** VM (`VM.Standard.E2.1.Micro` or `VM.Standard.A1.Flex`, Ubuntu 22.04/24.04) — or low-cost alternatives like Hetzner CX22 (~€3.79/mo) / DigitalOcean (\$4–\$6/mo).
+2. Allow outbound TCP `443` and `9443` to `stream.binance.com`, `api.binance.com`, `*.convex.cloud`, `graph.facebook.com`, and `api.telegram.org`. Keep port `8080` bound to `127.0.0.1`.
+3. Create `.env` (`chmod 600 .env`) in the repo root on the VM with:
+   - `NEXT_PUBLIC_CONVEX_URL`
+   - `WORKER_SECRET` (must match Convex deployment & Vercel)
+   - `APP_ENCRYPTION_KEY` (must match Vercel)
+   - `NEXT_PUBLIC_APP_URL`
+   - `BINANCE_WS_URL=wss://stream.binance.com:9443/ws/btcusdt@trade`
+   - `BINANCE_REST_URL=https://api.binance.com`
+4. Start with Docker Compose:
    ```bash
    docker compose up -d --build
    docker compose logs -f candlepulse-worker
    ```
-4. Verify local worker health:
+5. Verify local worker health:
    ```bash
    curl http://127.0.0.1:8080/health
    ```

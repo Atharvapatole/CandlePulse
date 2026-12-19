@@ -2,9 +2,9 @@
 
 ## 1. First Admin Account Registration (and Migration from Earlier Accounts)
 1. Open your deployed CandlePulse URL (`/login`).
-2. Click **Create account** and register your administrator email and password.
-3. CandlePulse (`ensureUserProfile`) atomically assigns the **first user** in an empty Firestore `users` collection the `admin` role (and syncs Firebase Custom Claims). Subsequent signups default to `viewer` (read-only).
-4. **Migrating earlier accounts**: Password hashes from previous auth systems are not extracted or invented. Existing users should register once with the same email (or use **Forgot password** if already registered in Firebase Auth).
+2. Click **Create account** and register your administrator email and password (`@convex-dev/auth` Password provider).
+3. Convex (`convex/auth.ts` `afterUserCreatedOrUpdated` callback) assigns the **first user** in an empty `users` table the `admin` role. Subsequent signups default to `viewer` (read-only).
+4. **Migrating earlier accounts**: Password hashes from previous auth systems are never extracted or invented. Existing users register once on `/login` with their email and password to create a Convex Auth account.
 
 ## 2. Configure Meta WhatsApp Cloud API (Primary Channel)
 1. Go to **Settings → 4. WhatsApp API**.
@@ -17,13 +17,13 @@
    - **Recipient WhatsApp Number** (E.164 format, e.g. `+919876543210`)
    - **Approved Template Name** and **Language Code** (e.g. `en_US`)
 3. Map your template's `{{1}}`..`{{N}}` body variables to CandlePulse fields (`Signal Header`, `Symbol`, `Timeframe`, `Previous Candle High`, `Previous Candle Low`, `Breakout Price`, `Event Time`, `Dashboard URL`).
-4. Click **Save Credentials** (tokens are encrypted with AES-256-GCM before storage in Firestore `integration_credentials`).
+4. Click **Save Credentials** (tokens are encrypted with AES-256-GCM before storage in Convex `integrationCredentials`).
 5. Click **Test Connection** — verifies Phone Number ID and lists approved templates from your WABA.
 6. Click **Send Test Alert** — sends a test message to verify live delivery.
 7. In Meta App Dashboard → **WhatsApp → Configuration → Webhook**:
    - Callback URL: `https://<your-vercel-domain>/api/webhooks/meta-whatsapp`
    - Verify Token: exact value saved in step 2
-   - Subscribe to the `messages` webhook field so `sent`, `delivered`, `read`, and `failed` status updates stream back into CandlePulse in real time.
+   - Subscribe to the `messages` webhook field so `sent`, `delivered`, `read`, and `failed` status updates stream back into CandlePulse in real time via Convex.
 
 ## 3. Configure Telegram Bot API (Backup Channel)
 1. Create a bot via `@BotFather` and obtain the **Bot Token**.

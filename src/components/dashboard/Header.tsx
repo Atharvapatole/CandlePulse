@@ -15,8 +15,7 @@ import {
   Settings,
   User,
 } from "lucide-react";
-import { signOut } from "firebase/auth";
-import { getFirebaseClientAuth } from "@/lib/firebase/client";
+import { useAuthActions } from "@convex-dev/auth/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -42,6 +41,7 @@ export function DashboardHeader({
 }: HeaderProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const { signOut } = useAuthActions();
   const [istClock, setIstClock] = useState<string>("");
 
   useEffect(() => {
@@ -56,8 +56,7 @@ export function DashboardHeader({
 
   async function handleSignOut() {
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
-      await signOut(getFirebaseClientAuth()).catch(() => {});
+      await signOut();
     } finally {
       router.push("/login");
       router.refresh();

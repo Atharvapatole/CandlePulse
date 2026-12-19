@@ -14,6 +14,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      "@convex": path.resolve(__dirname, "./convex"),
       "@candlepulse/core/client": path.resolve(__dirname, "./packages/core/src/client.ts"),
       "@candlepulse/core": path.resolve(__dirname, "./packages/core/src/index.ts"),
     },

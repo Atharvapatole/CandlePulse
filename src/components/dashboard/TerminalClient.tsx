@@ -1,7 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { subscribeToDashboardRealtime } from "@/lib/firebase/realtime";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "convex/react";
+import { evaluateTradingSchedule } from "@candlepulse/core/client";
+import { api } from "@convex/_generated/api";
 import { AgentControlPanel } from "./AgentControlPanel";
 import { DashboardHeader } from "./Header";
 import { LiveAlertsFeed } from "./LiveAlertsFeed";
@@ -11,10 +13,10 @@ import type {
   AlertRow,
   DashboardMarketPayload,
   DashboardStatisticsPayload,
+  SystemHealthRow,
 } from "./types";
 
 interface TerminalClientProps {
-  userId: string;
   userEmail: string;
   userRole: "admin" | "viewer";
   initialMarket: DashboardMarketPayload;
@@ -22,60 +24,69 @@ interface TerminalClientProps {
   initialStats: DashboardStatisticsPayload;
 }
 
+const WORKER_HEARTBEAT_STALE_MS = 45_000;
+
 export function TerminalClient({
-  userId,
   userEmail,
   userRole,
   initialMarket,
   initialAlerts,
   initialStats,
 }: TerminalClientProps) {
-  const [market, setMarket] = useState<DashboardMarketPayload>(initialMarket);
-  const [alerts, setAlerts] = useState<AlertRow[]>(initialAlerts);
-  const [stats, setStats] = useState<DashboardStatisticsPayload>(initialStats);
+  // Reactive Convex subscriptions — update UI automatically without page refresh
+  const liveSettings = useQuery(api.settings.getAgentSettings);
+  const liveHealth = useQuery(api.health.getSystemHealth);
+  const liveAlerts = useQuery(api.alerts.listAlerts, { limit: 50 });
+  const liveStats = useQuery(api.alerts.getStatistics);
+
+  const [nowMs, setNowMs] = useState<number>(initialMarket.serverTimeMs);
   const [toggling, setToggling] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const refreshAll = useCallback(async () => {
-    try {
-      const [mRes, aRes, sRes] = await Promise.all([
-        fetch("/api/dashboard/market", { cache: "no-store" }),
-        fetch("/api/dashboard/alerts?limit=50", { cache: "no-store" }),
-        fetch("/api/dashboard/statistics", { cache: "no-store" }),
-      ]);
-      if (mRes.ok) setMarket(await mRes.json());
-      if (aRes.ok) {
-        const aJson = await aRes.json();
-        setAlerts(aJson.alerts ?? []);
-      }
-      if (sRes.ok) setStats(await sRes.json());
-    } catch {
-      // ignore transient network errors on background refresh
-    }
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    const unsubscribe = subscribeToDashboardRealtime({
-      userId,
-      onAlertEvent: () => void refreshAll(),
-      onDeliveryEvent: () => void refreshAll(),
-      onHealthEvent: () => void refreshAll(),
-      onSettingsEvent: () => void refreshAll(),
-      onError: () => {
-        // Keep polling fallback active if Firestore client listener encounters transient network/permission errors
-      },
+  const market = useMemo<DashboardMarketPayload>(() => {
+    const settings = liveSettings ?? initialMarket.settings;
+    const rawHealth = (liveHealth ?? initialMarket.systemHealth) as SystemHealthRow[];
+
+    const normalizedHealth = rawHealth.map((row) => {
+      if (row.component === "market_worker" || row.component === "binance_ws") {
+        const hb = row.last_heartbeat
+          ? new Date(row.last_heartbeat).getTime()
+          : 0;
+        const isStale = !hb || nowMs - hb > WORKER_HEARTBEAT_STALE_MS;
+        if (isStale) {
+          return { ...row, effective_status: "offline" as const, is_stale: true };
+        }
+      }
+      return row;
     });
 
-    const interval = setInterval(() => {
-      void refreshAll();
-    }, 15_000);
+    const workerHealth = normalizedHealth.find(
+      (h) => h.component === "market_worker"
+    );
+    const workerOnline = workerHealth?.effective_status === "healthy";
+    const schedule = evaluateTradingSchedule(nowMs, settings);
 
-    return () => {
-      clearInterval(interval);
-      unsubscribe();
+    return {
+      settings,
+      schedule,
+      workerOnline,
+      telemetry: workerOnline
+        ? ((workerHealth?.metadata as unknown as DashboardMarketPayload["telemetry"]) ??
+            null)
+        : null,
+      systemHealth: normalizedHealth,
+      serverTimeMs: nowMs,
     };
-  }, [refreshAll, userId]);
+  }, [liveSettings, liveHealth, initialMarket, nowMs]);
+
+  const alerts = (liveAlerts ?? initialAlerts) as AlertRow[];
+  const stats = (liveStats ?? initialStats) as DashboardStatisticsPayload;
 
   async function handleToggleMonitoring() {
     setToggling(true);
@@ -89,7 +100,6 @@ export function TerminalClient({
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Failed to update monitoring state");
       }
-      await refreshAll();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Action failed");
     } finally {
@@ -110,7 +120,6 @@ export function TerminalClient({
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Failed to queue retry");
       }
-      await refreshAll();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Retry failed");
     } finally {

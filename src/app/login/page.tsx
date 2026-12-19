@@ -1,15 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import {
-  createUserWithEmailAndPassword,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  updateProfile,
-} from "firebase/auth";
+import { useAuthActions } from "@convex-dev/auth/react";
 import { Activity, KeyRound, Lock, Mail, ShieldCheck, User } from "lucide-react";
-import { getFirebaseClientAuth } from "@/lib/firebase/client";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -22,82 +17,42 @@ import { Input, Label } from "@/components/ui/input";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [mode, setMode] = useState<"signin" | "signup" | "reset">("signin");
+  const { signIn } = useAuthActions();
+  const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
-
-  async function exchangeServerSession(idToken: string, displayName?: string) {
-    const res = await fetch("/api/auth/session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        idToken,
-        ...(displayName ? { name: displayName } : {}),
-      }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(json.error || "Failed to establish server session");
-    }
-  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError(null);
-    setInfo(null);
 
     try {
-      const auth = getFirebaseClientAuth();
+      const formData = new FormData();
+      formData.set("email", email.trim().toLowerCase());
+      formData.set("password", password);
+      formData.set("flow", mode === "signin" ? "signIn" : "signUp");
+      if (mode === "signup" && name.trim()) {
+        formData.set("name", name.trim());
+      }
 
-      if (mode === "reset") {
-        await sendPasswordResetEmail(auth, email.trim());
-        setInfo(
-          "If an account exists for that email, a Firebase password reset link has been sent."
-        );
+      const result = await signIn("password", formData);
+      if (!result.signingIn) {
+        setError("Verification required before signing in.");
         return;
       }
 
-      if (mode === "signin") {
-        const cred = await signInWithEmailAndPassword(
-          auth,
-          email.trim(),
-          password
-        );
-        const idToken = await cred.user.getIdToken(true);
-        await exchangeServerSession(idToken);
-        router.push("/");
-        router.refresh();
-      } else {
-        const cred = await createUserWithEmailAndPassword(
-          auth,
-          email.trim(),
-          password
-        );
-        const displayName = name.trim();
-        if (displayName) {
-          await updateProfile(cred.user, { displayName }).catch(() => {});
-        }
-        const idToken = await cred.user.getIdToken(true);
-        await exchangeServerSession(idToken, displayName || undefined);
-        router.push("/");
-        router.refresh();
-      }
+      router.push("/");
+      router.refresh();
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === "auth/invalid-credential" || code === "auth/user-not-found") {
-        setError(
-          "Invalid email or password. If you migrated from a previous account system, create a Firebase account with your email first."
-        );
-      } else if (code === "auth/email-already-in-use") {
-        setError("An account with this email already exists. Sign in or reset password.");
-      } else {
-        setError(err instanceof Error ? err.message : "Authentication failed");
-      }
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Authentication failed. Verify your email and password."
+      );
     } finally {
       setLoading(false);
     }
@@ -124,16 +79,12 @@ export default function LoginPage() {
           <CardTitle className="text-base">
             {mode === "signin"
               ? "Administrator Sign In"
-              : mode === "signup"
-                ? "Create Firebase Account"
-                : "Reset Password"}
+              : "Create CandlePulse Account"}
           </CardTitle>
           <CardDescription>
             {mode === "signin"
-              ? "Authenticate with Firebase Auth to access live monitoring and encrypted integration settings."
-              : mode === "signup"
-                ? "The first registered user in a fresh CandlePulse instance is assigned the admin role."
-                : "Enter your email to receive a Firebase password reset link."}
+              ? "Authenticate with Convex Auth to access live monitoring and encrypted integration settings."
+              : "The first registered user in a fresh Convex deployment is assigned the admin role."}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -171,34 +122,26 @@ export default function LoginPage() {
               </div>
             </div>
 
-            {mode !== "reset" && (
-              <div className="space-y-1.5">
-                <Label htmlFor="password">Password</Label>
-                <div className="relative">
-                  <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-                  <Input
-                    id="password"
-                    type="password"
-                    required
-                    minLength={8}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••••••"
-                    className="pl-9"
-                  />
-                </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="password">Password</Label>
+              <div className="relative">
+                <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                <Input
+                  id="password"
+                  type="password"
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  className="pl-9"
+                />
               </div>
-            )}
+            </div>
 
             {error && (
               <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
                 {error}
-              </div>
-            )}
-
-            {info && (
-              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-                {info}
               </div>
             )}
 
@@ -207,9 +150,7 @@ export default function LoginPage() {
                 ? "Authenticating..."
                 : mode === "signin"
                   ? "Sign In to Terminal"
-                  : mode === "signup"
-                    ? "Register Account"
-                    : "Send Reset Link"}
+                  : "Register Account"}
             </Button>
           </form>
 
@@ -219,26 +160,18 @@ export default function LoginPage() {
               Alert-only — no trading keys
             </span>
             <div className="flex items-center gap-3">
-              {mode !== "reset" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode("reset");
-                    setError(null);
-                    setInfo(null);
-                  }}
-                  className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 cursor-pointer"
-                >
-                  <KeyRound className="h-3 w-3" />
-                  Forgot password
-                </button>
-              )}
+              <Link
+                href="/reset-password"
+                className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200"
+              >
+                <KeyRound className="h-3 w-3" />
+                Forgot password
+              </Link>
               <button
                 type="button"
                 onClick={() => {
                   setMode(mode === "signin" ? "signup" : "signin");
                   setError(null);
-                  setInfo(null);
                 }}
                 className="font-medium text-emerald-400 hover:text-emerald-300 cursor-pointer"
               >

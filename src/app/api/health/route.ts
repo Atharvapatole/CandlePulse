@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
-import { listSystemHealthDocs } from "@/lib/firebase/firestore";
+import { api } from "@convex/_generated/api";
+import { fetchQuery } from "@/lib/convex/server";
 
 export const dynamic = "force-dynamic";
-
-const WORKER_HEARTBEAT_STALE_MS = 45_000;
 
 export async function GET(): Promise<Response> {
   const nowMs = Date.now();
@@ -14,36 +13,20 @@ export async function GET(): Promise<Response> {
   let dbError: string | null = null;
 
   try {
-    const docs = await listSystemHealthDocs();
-    dbStatus = "healthy";
-
-    const workerRow = docs.find((r) => r.component === "market_worker");
-    if (workerRow?.lastHeartbeat) {
-      workerLastHeartbeat = workerRow.lastHeartbeat;
-      const age = nowMs - new Date(workerLastHeartbeat).getTime();
-      if (age <= WORKER_HEARTBEAT_STALE_MS && workerRow.status === "healthy") {
-        workerStatus = "healthy";
-      }
-    }
-
-    const binanceRow = docs.find((r) => r.component === "binance_ws");
-    if (binanceRow && workerStatus === "healthy") {
-      binanceStatus =
-        binanceRow.status === "healthy"
-          ? "healthy"
-          : binanceRow.status === "degraded"
-            ? "degraded"
-            : "offline";
-    }
+    const health = await fetchQuery(api.health.getPublicHealth, {});
+    dbStatus = health.convexDb;
+    workerStatus = health.marketWorker;
+    binanceStatus = health.binanceWs;
+    workerLastHeartbeat = health.workerLastHeartbeat;
   } catch (err) {
     dbError =
-      err instanceof Error ? err.message : "Failed to connect to Cloud Firestore";
+      err instanceof Error ? err.message : "Failed to connect to Convex backend";
   }
 
   return NextResponse.json({
     status: dbStatus === "healthy" ? "ok" : "degraded",
     dashboardBackend: "healthy",
-    firestoreDb: dbStatus,
+    convexDb: dbStatus,
     ...(dbError ? { dbError } : {}),
     marketWorker: workerStatus,
     binanceWs: binanceStatus,

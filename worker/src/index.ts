@@ -24,15 +24,14 @@ function log(level: "info" | "warn" | "error", message: string, meta?: unknown):
 }
 
 async function main(): Promise<void> {
-  const projectId =
-    process.env.FIREBASE_PROJECT_ID?.trim() ||
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim();
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.trim();
+  const convexUrl =
+    process.env.CONVEX_URL?.trim() ||
+    process.env.NEXT_PUBLIC_CONVEX_URL?.trim();
+  const workerSecret = process.env.WORKER_SECRET?.trim();
 
-  if (!projectId || !clientEmail || !privateKey) {
+  if (!convexUrl || !workerSecret) {
     throw new Error(
-      "Missing FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, or FIREBASE_PRIVATE_KEY environment variables"
+      "Missing NEXT_PUBLIC_CONVEX_URL (or CONVEX_URL) or WORKER_SECRET environment variables"
     );
   }
 
@@ -50,7 +49,7 @@ async function main(): Promise<void> {
   const staleThresholdMs = Number(process.env.STALE_DATA_THRESHOLD_MS || 60_000);
   const healthPort = Number(process.env.WORKER_HTTP_PORT || 8080);
 
-  const db = new WorkerDatabase(projectId, clientEmail, privateKey);
+  const db = new WorkerDatabase(convexUrl, workerSecret);
   const initialSettings = await db.loadAgentSettings();
   const dispatcher = new WorkerNotificationDispatcher(db, dashboardUrl, log);
   const processor = new AlertProcessor(

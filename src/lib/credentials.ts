@@ -1,4 +1,3 @@
-import { Timestamp } from "firebase-admin/firestore";
 import {
   DEFAULT_WHATSAPP_TEMPLATE_PARAMS,
   decryptJson,
@@ -8,13 +7,13 @@ import {
   type TemplateParamMapping,
   type WhatsAppCredentials,
 } from "@candlepulse/core";
-import { getFirebaseAdminFirestore } from "./firebase/admin";
-import { FIRESTORE_COLLECTIONS } from "./firebase/auth";
+import { api } from "@convex/_generated/api";
+import type { Id } from "@convex/_generated/dataModel";
 import {
-  deterministicCredentialDocId,
-  timestampToIso,
-  upsertSystemHealthDoc,
-} from "./firebase/firestore";
+  fetchMutation,
+  fetchQuery,
+  getWorkerSecret,
+} from "./convex/server";
 
 export interface MaskedWhatsAppSummary {
   configured: boolean;
@@ -67,41 +66,24 @@ async function fetchCredentialDoc(
   encryptedCredentials: string;
   row: CredentialMetaRow;
 } | null> {
-  const db = getFirebaseAdminFirestore();
-  const col = db.collection(FIRESTORE_COLLECTIONS.credentials);
+  const workerSecret = getWorkerSecret();
+  const doc = await fetchQuery(api.credentials.getEncryptedCredentialServer, {
+    workerSecret,
+    provider,
+    ...(userId ? { userId: userId as Id<"users"> } : {}),
+  });
 
-  if (userId) {
-    const docId = deterministicCredentialDocId(userId, provider);
-    const snap = await col.doc(docId).get();
-    if (!snap.exists) return null;
-    const d = snap.data() || {};
-    return {
-      connected: Boolean(d.connected),
-      encryptedCredentials: String(d.encryptedCredentials),
-      row: {
-        docId: snap.id,
-        userId: String(d.userId || userId),
-        lastVerifiedAt: timestampToIso(d.lastVerifiedAt),
-        lastSuccessDeliveryAt: timestampToIso(d.lastSuccessDeliveryAt),
-        lastError: d.lastError ? String(d.lastError) : null,
-      },
-    };
-  }
-
-  const snap = await col.where("provider", "==", provider).limit(1).get();
-  if (snap.empty) return null;
-  const doc = snap.docs[0];
-  const d = doc.data() || {};
+  if (!doc) return null;
 
   return {
-    connected: Boolean(d.connected),
-    encryptedCredentials: String(d.encryptedCredentials),
+    connected: Boolean(doc.connected),
+    encryptedCredentials: doc.encryptedCredentials,
     row: {
       docId: doc.id,
-      userId: String(d.userId || ""),
-      lastVerifiedAt: timestampToIso(d.lastVerifiedAt),
-      lastSuccessDeliveryAt: timestampToIso(d.lastSuccessDeliveryAt),
-      lastError: d.lastError ? String(d.lastError) : null,
+      userId: doc.userId,
+      lastVerifiedAt: doc.lastVerifiedAt,
+      lastSuccessDeliveryAt: doc.lastSuccessDeliveryAt,
+      lastError: doc.lastError,
     },
   };
 }
@@ -152,40 +134,17 @@ export async function saveEncryptedWhatsAppConfig(
   userId: string,
   credentials: WhatsAppCredentials
 ): Promise<void> {
-  const db = getFirebaseAdminFirestore();
   const encrypted = encryptJson(credentials);
-  const docId = deterministicCredentialDocId(userId, "whatsapp");
-  const ref = db.collection(FIRESTORE_COLLECTIONS.credentials).doc(docId);
-  const now = Timestamp.now();
-
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    tx.set(
-      ref,
-      {
-        userId,
-        provider: "whatsapp",
-        encryptedCredentials: encrypted,
-        encryptionVersion: 1,
-        connected: false,
-        lastError: null,
-        updatedAt: now,
-        ...(snap.exists
-          ? {}
-          : {
-              lastVerifiedAt: null,
-              lastSuccessDeliveryAt: null,
-              createdAt: now,
-            }),
-      },
-      { merge: true }
-    );
-  });
-
-  await upsertSystemHealthDoc({
-    component: "whatsapp_api",
-    status: "degraded",
-    lastError: "Pending connection test",
+  await fetchMutation(api.credentials.saveEncryptedCredentialServer, {
+    workerSecret: getWorkerSecret(),
+    userId: userId as Id<"users">,
+    provider: "whatsapp",
+    encryptedCredentials: encrypted,
+    encryptionVersion: 1,
+    auditMetadata: {
+      phoneNumberId: credentials.phoneNumberId,
+      templateName: credentials.templateName,
+    },
   });
 }
 
@@ -193,40 +152,14 @@ export async function saveEncryptedTelegramConfig(
   userId: string,
   credentials: TelegramCredentials
 ): Promise<void> {
-  const db = getFirebaseAdminFirestore();
   const encrypted = encryptJson(credentials);
-  const docId = deterministicCredentialDocId(userId, "telegram");
-  const ref = db.collection(FIRESTORE_COLLECTIONS.credentials).doc(docId);
-  const now = Timestamp.now();
-
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    tx.set(
-      ref,
-      {
-        userId,
-        provider: "telegram",
-        encryptedCredentials: encrypted,
-        encryptionVersion: 1,
-        connected: false,
-        lastError: null,
-        updatedAt: now,
-        ...(snap.exists
-          ? {}
-          : {
-              lastVerifiedAt: null,
-              lastSuccessDeliveryAt: null,
-              createdAt: now,
-            }),
-      },
-      { merge: true }
-    );
-  });
-
-  await upsertSystemHealthDoc({
-    component: "telegram_api",
-    status: "degraded",
-    lastError: "Pending connection test",
+  await fetchMutation(api.credentials.saveEncryptedCredentialServer, {
+    workerSecret: getWorkerSecret(),
+    userId: userId as Id<"users">,
+    provider: "telegram",
+    encryptedCredentials: encrypted,
+    encryptionVersion: 1,
+    auditMetadata: { chatId: credentials.chatId },
   });
 }
 
@@ -237,40 +170,41 @@ export async function updateCredentialVerificationState(params: {
   lastVerifiedAt?: string;
   lastSuccessDeliveryAt?: string;
   lastError: string | null;
+  auditAction?: string;
+  auditMetadata?: Record<string, unknown>;
 }): Promise<void> {
-  const db = getFirebaseAdminFirestore();
-  const docId = deterministicCredentialDocId(params.userId, params.provider);
-  const ref = db.collection(FIRESTORE_COLLECTIONS.credentials).doc(docId);
-
-  const updateData: Record<string, unknown> = {
+  await fetchMutation(api.credentials.updateCredentialVerificationServer, {
+    workerSecret: getWorkerSecret(),
+    userId: params.userId as Id<"users">,
+    provider: params.provider,
     connected: params.connected,
-    lastError: params.lastError,
-    updatedAt: Timestamp.now(),
-  };
-  if (params.lastVerifiedAt !== undefined) {
-    updateData.lastVerifiedAt = Timestamp.fromDate(
-      new Date(params.lastVerifiedAt)
-    );
-  }
-  if (params.lastSuccessDeliveryAt !== undefined) {
-    updateData.lastSuccessDeliveryAt = Timestamp.fromDate(
-      new Date(params.lastSuccessDeliveryAt)
-    );
-  }
-
-  await ref.set(updateData, { merge: true });
+    ...(params.lastVerifiedAt
+      ? { lastVerifiedAt: new Date(params.lastVerifiedAt).getTime() }
+      : {}),
+    ...(params.lastSuccessDeliveryAt
+      ? {
+          lastSuccessDeliveryAt: new Date(
+            params.lastSuccessDeliveryAt
+          ).getTime(),
+        }
+      : {}),
+    ...(params.lastError === null
+      ? { clearLastError: true }
+      : { lastError: params.lastError }),
+    ...(params.auditAction ? { auditAction: params.auditAction } : {}),
+    ...(params.auditMetadata ? { auditMetadata: params.auditMetadata } : {}),
+  });
 }
 
 export async function deleteEncryptedConfig(
   userId: string,
   provider: "whatsapp" | "telegram"
 ): Promise<void> {
-  const db = getFirebaseAdminFirestore();
-  const docId = deterministicCredentialDocId(userId, provider);
-  await db
-    .collection(FIRESTORE_COLLECTIONS.credentials)
-    .doc(docId)
-    .delete();
+  await fetchMutation(api.credentials.deleteCredentialServer, {
+    workerSecret: getWorkerSecret(),
+    userId: userId as Id<"users">,
+    provider,
+  });
 }
 
 export function buildMaskedWhatsAppSummary(
@@ -286,7 +220,7 @@ export function buildMaskedWhatsAppSummary(
       phoneNumberId: "",
       wabaId: "",
       recipientNumber: "",
-      graphApiVersion: process.env.META_GRAPH_API_VERSION || "v22.0",
+      graphApiVersion: process.env.WHATSAPP_GRAPH_API_VERSION || "v22.0",
       templateName: "",
       templateLanguage: "en_US",
       templateParams: DEFAULT_WHATSAPP_TEMPLATE_PARAMS,

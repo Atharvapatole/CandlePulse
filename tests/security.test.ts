@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach } from "vitest";
 import {
   DEFAULT_WHATSAPP_TEMPLATE_PARAMS,
   decryptJson,
@@ -11,72 +11,47 @@ import {
   buildMaskedWhatsAppSummary,
 } from "../src/lib/credentials";
 
-const mockCookieGet = vi.fn();
-const mockHeadersGet = vi.fn();
-const mockVerifySessionCookie = vi.fn();
-const mockVerifyIdToken = vi.fn();
-const mockSetCustomUserClaims = vi.fn(async () => {});
-const mockRunTransaction = vi.fn();
-
-vi.mock("next/headers", () => ({
-  cookies: vi.fn(async () => ({
-    get: mockCookieGet,
-  })),
-  headers: vi.fn(async () => ({
-    get: mockHeadersGet,
-  })),
+const { mockConvexToken, mockFetchQuery, mockFetchMutation } = vi.hoisted(() => ({
+  mockConvexToken: vi.fn<() => Promise<string | null>>(),
+  mockFetchQuery: vi.fn(),
+  mockFetchMutation: vi.fn(),
 }));
 
-vi.mock("../src/lib/firebase/admin", () => ({
-  getFirebaseAdminAuth: vi.fn(() => ({
-    verifySessionCookie: mockVerifySessionCookie,
-    verifyIdToken: mockVerifyIdToken,
-    setCustomUserClaims: mockSetCustomUserClaims,
-  })),
-  getFirebaseAdminFirestore: vi.fn(() => ({
-    collection: vi.fn(() => ({
-      doc: vi.fn((id: string) => ({ id })),
-      where: vi.fn(() => ({ limit: vi.fn(() => ({})) })),
-    })),
-    runTransaction: mockRunTransaction,
-  })),
+vi.mock("@convex-dev/auth/nextjs/server", () => ({
+  convexAuthNextjsToken: mockConvexToken,
+}));
+
+vi.mock("../src/lib/convex/server", () => ({
+  fetchQuery: mockFetchQuery,
+  fetchMutation: mockFetchMutation,
   getAppPublicUrl: vi.fn(() => "https://candlepulse.example.com"),
+  getWorkerSecret: vi.fn(() => "test-worker-secret-1234567890"),
 }));
 
-describe("Security, Encryption, Masking & Firebase RBAC (Tests 37–41)", () => {
+describe("Security, Encryption, Masking & Convex RBAC (Tests 37–41)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.NEXT_PUBLIC_CONVEX_URL = "https://candlepulse-test.convex.cloud";
+  });
+
   it("37 & 38. Unauthenticated and non-admin callers are rejected from admin endpoints", async () => {
     const { GET: getWaCreds } = await import(
       "../src/app/api/admin/credentials/whatsapp/route"
     );
 
-    // 37. Unauthenticated caller (no Firebase session cookie and no Bearer token) -> 401
-    mockCookieGet.mockReturnValueOnce(undefined);
-    mockHeadersGet.mockReturnValueOnce(null);
+    // 37. Unauthenticated caller (no Convex Auth token) -> 401
+    mockConvexToken.mockResolvedValueOnce(null);
     const resUnauth = await getWaCreds();
     expect(resUnauth.status).toBe(401);
 
-    // 38. Authenticated viewer (non-admin Firebase user) -> 403
-    mockCookieGet.mockReturnValueOnce({ value: "valid-firebase-session-cookie" });
-    mockVerifySessionCookie.mockResolvedValueOnce({
-      uid: "viewer-1",
+    // 38. Authenticated viewer (non-admin Convex user) -> 403
+    mockConvexToken.mockResolvedValueOnce("valid-viewer-jwt");
+    mockFetchQuery.mockResolvedValueOnce({
+      userId: "user_viewer_1",
       email: "viewer@candlepulse.io",
       name: "Viewer",
       role: "viewer",
     });
-    mockRunTransaction.mockImplementationOnce(async (fn) =>
-      fn({
-        get: vi.fn(async () => ({
-          exists: true,
-          data: () => ({
-            uid: "viewer-1",
-            email: "viewer@candlepulse.io",
-            name: "Viewer",
-            role: "viewer",
-          }),
-        })),
-        set: vi.fn(),
-      })
-    );
 
     const resForbidden = await getWaCreds();
     expect(resForbidden.status).toBe(403);

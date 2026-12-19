@@ -1,5 +1,5 @@
-import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
-import { getFirestore, Timestamp, type Firestore } from "firebase-admin/firestore";
+import { ConvexHttpClient } from "convex/browser";
+import { anyApi } from "convex/server";
 import {
   DEFAULT_AGENT_SETTINGS,
   decryptJson,
@@ -41,126 +41,71 @@ export interface PendingDeliveryRecord {
   };
 }
 
+export type ConvexWorkerClientLike = Pick<
+  ConvexHttpClient,
+  "query" | "mutation"
+>;
+
 export function deterministicDocId(prefix: string, rawKey: string): string {
   return sha256Hex(`${prefix}:${rawKey}`).slice(0, 32);
 }
 
-function normalizePrivateKey(rawKey?: string): string {
-  const trimmed = (rawKey ?? "").trim();
-  if (!trimmed) return "";
-  const unquoted =
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-      ? trimmed.slice(1, -1)
-      : trimmed;
-  return unquoted.replace(/\\n/g, "\n");
-}
-
-function tsToIso(value: unknown): string {
-  if (value instanceof Timestamp) return value.toDate().toISOString();
-  if (typeof (value as { toDate?: () => Date })?.toDate === "function") {
-    return (value as { toDate: () => Date }).toDate().toISOString();
-  }
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === "string") return value;
-  return new Date().toISOString();
+function toEpochMs(value?: string | number | Date | null): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (value instanceof Date) return value.getTime();
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 export class WorkerDatabase {
-  public readonly db: Firestore;
-  private cachedOwnerUserId: string | null = null;
+  public readonly client: ConvexWorkerClientLike;
+  private readonly workerSecret: string;
 
   constructor(
-    projectId: string,
-    clientEmail: string,
-    privateKey: string,
-    existingFirestore?: Firestore
+    convexUrl: string,
+    workerSecret: string,
+    existingClient?: ConvexWorkerClientLike
   ) {
-    if (existingFirestore) {
-      this.db = existingFirestore;
-      return;
-    }
-
-    const app =
-      getApps().length > 0
-        ? getApp()
-        : initializeApp({
-            credential: cert({
-              projectId,
-              clientEmail,
-              privateKey: normalizePrivateKey(privateKey),
-            }),
-            projectId,
-          });
-    this.db = getFirestore(app);
-  }
-
-  public async resolveOwnerUserId(): Promise<string> {
-    if (this.cachedOwnerUserId) return this.cachedOwnerUserId;
-
-    const admins = await this.db
-      .collection("users")
-      .where("role", "==", "admin")
-      .limit(1)
-      .get();
-    if (!admins.empty) {
-      const doc = admins.docs[0];
-      this.cachedOwnerUserId = String(doc.data().uid || doc.id);
-      return this.cachedOwnerUserId;
-    }
-
-    const settingsSnap = await this.db
-      .collection("agent_settings")
-      .limit(1)
-      .get();
-    if (!settingsSnap.empty) {
-      const doc = settingsSnap.docs[0];
-      this.cachedOwnerUserId = String(doc.data().userId || doc.id);
-      return this.cachedOwnerUserId;
-    }
-
-    return "system";
+    this.workerSecret = workerSecret;
+    this.client = existingClient ?? new ConvexHttpClient(convexUrl);
   }
 
   public async loadAgentSettings(): Promise<AgentSettingsConfig> {
-    const snap = await this.db.collection("agent_settings").limit(1).get();
-    if (snap.empty) {
+    const doc = await this.client.query(anyApi.worker.loadAgentSettings, {
+      workerSecret: this.workerSecret,
+    });
+    if (!doc) {
       return { ...DEFAULT_AGENT_SETTINGS };
     }
 
-    const doc = snap.docs[0];
-    const d = doc.data() || {};
-    if (d.userId || doc.id) {
-      this.cachedOwnerUserId = String(d.userId || doc.id);
-    }
-
     return {
-      id: doc.id,
-      symbol: String(d.symbol || DEFAULT_AGENT_SETTINGS.symbol),
-      exchange: String(d.exchange || DEFAULT_AGENT_SETTINGS.exchange),
-      marketType: String(d.marketType || DEFAULT_AGENT_SETTINGS.marketType),
-      timeframe: String(d.timeframe || DEFAULT_AGENT_SETTINGS.timeframe),
-      timezone: String(d.timezone || DEFAULT_AGENT_SETTINGS.timezone),
-      startTime: String(d.startTime || DEFAULT_AGENT_SETTINGS.startTime),
-      endTime: String(d.endTime || DEFAULT_AGENT_SETTINGS.endTime),
-      tradingDays: Array.isArray(d.tradingDays)
-        ? (d.tradingDays as number[])
+      id: typeof doc.id === "string" ? doc.id : undefined,
+      symbol: String(doc.symbol || DEFAULT_AGENT_SETTINGS.symbol),
+      exchange: String(doc.exchange || DEFAULT_AGENT_SETTINGS.exchange),
+      marketType: String(doc.marketType || DEFAULT_AGENT_SETTINGS.marketType),
+      timeframe: String(doc.timeframe || DEFAULT_AGENT_SETTINGS.timeframe),
+      timezone: String(doc.timezone || DEFAULT_AGENT_SETTINGS.timezone),
+      startTime: String(doc.startTime || DEFAULT_AGENT_SETTINGS.startTime),
+      endTime: String(doc.endTime || DEFAULT_AGENT_SETTINGS.endTime),
+      tradingDays: Array.isArray(doc.tradingDays)
+        ? (doc.tradingDays as number[])
         : DEFAULT_AGENT_SETTINGS.tradingDays,
       monitoringEnabled:
-        typeof d.monitoringEnabled === "boolean"
-          ? d.monitoringEnabled
+        typeof doc.monitoringEnabled === "boolean"
+          ? doc.monitoringEnabled
           : DEFAULT_AGENT_SETTINGS.monitoringEnabled,
       whatsappEnabled:
-        typeof d.whatsappEnabled === "boolean"
-          ? d.whatsappEnabled
+        typeof doc.whatsappEnabled === "boolean"
+          ? doc.whatsappEnabled
           : DEFAULT_AGENT_SETTINGS.whatsappEnabled,
       telegramEnabled:
-        typeof d.telegramEnabled === "boolean"
-          ? d.telegramEnabled
+        typeof doc.telegramEnabled === "boolean"
+          ? doc.telegramEnabled
           : DEFAULT_AGENT_SETTINGS.telegramEnabled,
       alwaysSendTelegram:
-        typeof d.alwaysSendTelegram === "boolean"
-          ? d.alwaysSendTelegram
+        typeof doc.alwaysSendTelegram === "boolean"
+          ? doc.alwaysSendTelegram
           : DEFAULT_AGENT_SETTINGS.alwaysSendTelegram,
     };
   }
@@ -170,17 +115,20 @@ export class WorkerDatabase {
     credentials: WhatsAppCredentials | null;
   }> {
     try {
-      const snap = await this.db
-        .collection("integration_credentials")
-        .where("provider", "==", "whatsapp")
-        .limit(1)
-        .get();
-      if (snap.empty) return { connected: false, credentials: null };
-      const d = snap.docs[0].data() || {};
-      const credentials = decryptJson<WhatsAppCredentials>(
-        String(d.encryptedCredentials)
+      const doc = await this.client.query(
+        anyApi.credentials.getEncryptedCredentialServer,
+        {
+          workerSecret: this.workerSecret,
+          provider: "whatsapp",
+        }
       );
-      return { connected: Boolean(d.connected), credentials };
+      if (!doc || !doc.encryptedCredentials) {
+        return { connected: false, credentials: null };
+      }
+      const credentials = decryptJson<WhatsAppCredentials>(
+        String(doc.encryptedCredentials)
+      );
+      return { connected: Boolean(doc.connected), credentials };
     } catch {
       return { connected: false, credentials: null };
     }
@@ -191,17 +139,20 @@ export class WorkerDatabase {
     credentials: TelegramCredentials | null;
   }> {
     try {
-      const snap = await this.db
-        .collection("integration_credentials")
-        .where("provider", "==", "telegram")
-        .limit(1)
-        .get();
-      if (snap.empty) return { connected: false, credentials: null };
-      const d = snap.docs[0].data() || {};
-      const credentials = decryptJson<TelegramCredentials>(
-        String(d.encryptedCredentials)
+      const doc = await this.client.query(
+        anyApi.credentials.getEncryptedCredentialServer,
+        {
+          workerSecret: this.workerSecret,
+          provider: "telegram",
+        }
       );
-      return { connected: Boolean(d.connected), credentials };
+      if (!doc || !doc.encryptedCredentials) {
+        return { connected: false, credentials: null };
+      }
+      const credentials = decryptJson<TelegramCredentials>(
+        String(doc.encryptedCredentials)
+      );
+      return { connected: Boolean(doc.connected), credentials };
     } catch {
       return { connected: false, credentials: null };
     }
@@ -210,156 +161,58 @@ export class WorkerDatabase {
   public async getTriggeredSignalsForCandle(
     candleOpenTimeMs: number
   ): Promise<SignalDirection[]> {
-    const snap = await this.db
-      .collection("alerts")
-      .where("candleOpenTime", "==", Timestamp.fromMillis(candleOpenTimeMs))
-      .limit(10)
-      .get();
-
-    return snap.docs
-      .map((doc) => doc.data().signal)
-      .filter((s): s is SignalDirection => s === "BUY" || s === "SELL");
+    const signals = await this.client.query(
+      anyApi.worker.getTriggeredSignalsForCandle,
+      {
+        workerSecret: this.workerSecret,
+        candleOpenTimeMs,
+      }
+    );
+    if (!Array.isArray(signals)) return [];
+    return signals.filter(
+      (s): s is SignalDirection => s === "BUY" || s === "SELL"
+    );
   }
 
   /**
    * Atomically creates a breakout alert document + initial delivery documents
-   * inside a Firestore transaction using deterministic SHA-256 document IDs.
+   * inside a serializable Convex mutation keyed by `eventKey`.
    */
   public async recordBreakoutAlert(
     signal: BreakoutSignal,
     options: { queueWhatsapp: boolean; queueTelegram: boolean }
   ): Promise<{ inserted: boolean; alertId: string | null }> {
-    const ownerUserId = await this.resolveOwnerUserId();
-    const alertId = deterministicDocId("alert", signal.eventKey);
-    const alertRef = this.db.collection("alerts").doc(alertId);
-
-    const inserted = await this.db.runTransaction(async (tx) => {
-      const existing = await tx.get(alertRef);
-      if (existing.exists) {
-        return false;
-      }
-
-      const now = Timestamp.now();
-      tx.create(alertRef, {
-        userId: ownerUserId,
-        eventKey: signal.eventKey,
-        symbol: signal.symbol,
-        exchange: signal.exchange,
-        timeframe: signal.timeframe,
-        signal: signal.signal,
-        price: signal.price,
-        previousHigh: signal.previousHigh,
-        previousLow: signal.previousLow,
-        candleOpenTime: Timestamp.fromMillis(signal.candleOpenTime),
-        eventTime: Timestamp.fromMillis(signal.eventTime),
-        createdAt: now,
-      });
-
-      if (options.queueWhatsapp) {
-        const waId = deterministicDocId("delivery", `${alertId}:whatsapp`);
-        tx.create(this.db.collection("notification_deliveries").doc(waId), {
-          userId: ownerUserId,
-          alertId,
-          channel: "whatsapp",
-          providerMessageId: null,
-          status: "pending",
-          attemptCount: 0,
-          maxAttempts: 5,
-          nextRetryAt: now,
-          isFallback: false,
-          fallbackReason: null,
-          errorCode: null,
-          lastError: null,
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
-
-      if (options.queueTelegram) {
-        const tgId = deterministicDocId("delivery", `${alertId}:telegram`);
-        tx.create(this.db.collection("notification_deliveries").doc(tgId), {
-          userId: ownerUserId,
-          alertId,
-          channel: "telegram",
-          providerMessageId: null,
-          status: "pending",
-          attemptCount: 0,
-          maxAttempts: 5,
-          nextRetryAt: now,
-          isFallback: false,
-          fallbackReason: null,
-          errorCode: null,
-          lastError: null,
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
-
-      return true;
+    const res = await this.client.mutation(anyApi.worker.recordBreakoutAlert, {
+      workerSecret: this.workerSecret,
+      eventKey: signal.eventKey,
+      symbol: signal.symbol,
+      exchange: signal.exchange,
+      timeframe: signal.timeframe,
+      signal: signal.signal,
+      price: signal.price,
+      previousHigh: signal.previousHigh,
+      previousLow: signal.previousLow,
+      candleOpenTime: signal.candleOpenTime,
+      eventTime: signal.eventTime,
+      queueWhatsapp: options.queueWhatsapp,
+      queueTelegram: options.queueTelegram,
     });
 
-    return inserted
-      ? { inserted: true, alertId }
-      : { inserted: false, alertId: null };
+    return {
+      inserted: Boolean(res?.inserted),
+      alertId: res?.alertId ? String(res.alertId) : null,
+    };
   }
 
   public async fetchDueDeliveries(
     nowIso: string
   ): Promise<PendingDeliveryRecord[]> {
-    const snap = await this.db
-      .collection("notification_deliveries")
-      .where("status", "==", "pending")
-      .orderBy("createdAt", "asc")
-      .limit(25)
-      .get();
-
-    const nowMs = new Date(nowIso).getTime();
-    const results: PendingDeliveryRecord[] = [];
-
-    for (const doc of snap.docs) {
-      const d = doc.data() || {};
-      if (d.nextRetryAt) {
-        const retryMs = new Date(tsToIso(d.nextRetryAt)).getTime();
-        if (retryMs > nowMs) continue;
-      }
-
-      const alertSnap = await this.db
-        .collection("alerts")
-        .doc(String(d.alertId))
-        .get();
-      if (!alertSnap.exists) continue;
-      const a = alertSnap.data() || {};
-
-      results.push({
-        id: doc.id,
-        userId: String(d.userId || "system"),
-        alert_id: String(d.alertId),
-        channel: d.channel as NotificationChannel,
-        provider_message_id: d.providerMessageId
-          ? String(d.providerMessageId)
-          : null,
-        status: d.status as DeliveryStatus,
-        attempt_count: Number(d.attemptCount || 0),
-        max_attempts: Number(d.maxAttempts || 5),
-        is_fallback: Boolean(d.isFallback),
-        fallback_reason: d.fallbackReason ? String(d.fallbackReason) : null,
-        alert: {
-          id: alertSnap.id,
-          event_key: String(a.eventKey),
-          symbol: String(a.symbol),
-          exchange: String(a.exchange),
-          timeframe: String(a.timeframe),
-          signal: a.signal as SignalDirection,
-          price: Number(a.price),
-          previous_high: Number(a.previousHigh),
-          previous_low: Number(a.previousLow),
-          candle_open_time: tsToIso(a.candleOpenTime),
-          event_time: tsToIso(a.eventTime),
-        },
-      });
-    }
-
-    return results;
+    const nowMs = toEpochMs(nowIso) ?? Date.now();
+    const rows = await this.client.query(anyApi.worker.fetchDueDeliveries, {
+      workerSecret: this.workerSecret,
+      nowMs,
+    });
+    return Array.isArray(rows) ? (rows as PendingDeliveryRecord[]) : [];
   }
 
   public async updateDeliveryStatus(params: {
@@ -371,82 +224,42 @@ export class WorkerDatabase {
     errorCode?: string | null;
     lastError?: string | null;
   }): Promise<void> {
-    const payload: Record<string, unknown> = {
+    await this.client.mutation(anyApi.worker.updateDeliveryStatus, {
+      workerSecret: this.workerSecret,
+      id: params.id,
       status: params.status,
       attemptCount: params.attemptCount,
-      nextRetryAt: params.nextRetryAt
-        ? Timestamp.fromDate(new Date(params.nextRetryAt))
-        : null,
-      errorCode: params.errorCode ?? null,
-      lastError: params.lastError ? params.lastError.slice(0, 500) : null,
-      updatedAt: Timestamp.now(),
-    };
-    if (params.providerMessageId !== undefined) {
-      payload.providerMessageId = params.providerMessageId;
-    }
-
-    await this.db
-      .collection("notification_deliveries")
-      .doc(params.id)
-      .update(payload);
+      ...(params.providerMessageId
+        ? { providerMessageId: params.providerMessageId }
+        : {}),
+      ...(toEpochMs(params.nextRetryAt) !== undefined
+        ? { nextRetryAt: toEpochMs(params.nextRetryAt) }
+        : {}),
+      ...(params.errorCode ? { errorCode: params.errorCode } : {}),
+      ...(params.lastError
+        ? { lastError: params.lastError.slice(0, 500) }
+        : {}),
+    });
   }
 
-  /**
-   * Atomically queues a Telegram fallback document using deterministic ID
-   * (`delivery:<alertId>:telegram`), preventing duplicate fallback alerts.
-   */
   public async queueTelegramFallback(
     alertId: string,
     reason: string
   ): Promise<boolean> {
-    const ownerUserId = await this.resolveOwnerUserId();
-    const deliveryId = deterministicDocId("delivery", `${alertId}:telegram`);
-    const ref = this.db.collection("notification_deliveries").doc(deliveryId);
-    const now = Timestamp.now();
-
-    try {
-      await ref.create({
-        userId: ownerUserId,
-        alertId,
-        channel: "telegram",
-        providerMessageId: null,
-        status: "pending",
-        attemptCount: 0,
-        maxAttempts: 5,
-        nextRetryAt: now,
-        isFallback: true,
-        fallbackReason: reason.slice(0, 500),
-        errorCode: null,
-        lastError: null,
-        createdAt: now,
-        updatedAt: now,
-      });
-      return true;
-    } catch (err) {
-      const code = (err as { code?: number | string })?.code;
-      if (code === 6 || code === "already-exists") {
-        return false;
-      }
-      throw err;
-    }
+    const res = await this.client.mutation(anyApi.worker.queueTelegramFallback, {
+      workerSecret: this.workerSecret,
+      alertId,
+      reason: reason.slice(0, 500),
+    });
+    return Boolean(res);
   }
 
   public async markProviderDeliverySuccess(
-    provider: NotificationChannel
+    provider: "whatsapp" | "telegram"
   ): Promise<void> {
-    const snap = await this.db
-      .collection("integration_credentials")
-      .where("provider", "==", provider)
-      .limit(1)
-      .get();
-    if (snap.empty) return;
-
-    const now = Timestamp.now();
-    await snap.docs[0].ref.update({
-      connected: true,
-      lastSuccessDeliveryAt: now,
-      lastError: null,
-      updatedAt: now,
+    await this.client.mutation(anyApi.worker.markProviderDeliverySuccess, {
+      workerSecret: this.workerSecret,
+      provider,
     });
   }
 
@@ -458,25 +271,22 @@ export class WorkerDatabase {
     lastError?: string | null;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
-    const ref = this.db.collection("system_health").doc(params.component);
-    const payload: Record<string, unknown> = {
+    await this.client.mutation(anyApi.worker.upsertSystemHealth, {
+      workerSecret: this.workerSecret,
       component: params.component,
       status: params.status,
-      updatedAt: Timestamp.now(),
-    };
-    if (params.lastHeartbeat !== undefined) {
-      payload.lastHeartbeat = Timestamp.fromDate(new Date(params.lastHeartbeat));
-    }
-    if (params.lastSuccessAt !== undefined) {
-      payload.lastSuccessAt = Timestamp.fromDate(new Date(params.lastSuccessAt));
-    }
-    if (params.lastError !== undefined) {
-      payload.lastError = params.lastError ? params.lastError.slice(0, 500) : null;
-    }
-    if (params.metadata !== undefined) {
-      payload.metadata = params.metadata;
-    }
-
-    await ref.set(payload, { merge: true });
+      ...(toEpochMs(params.lastHeartbeat) !== undefined
+        ? { lastHeartbeat: toEpochMs(params.lastHeartbeat) }
+        : {}),
+      ...(toEpochMs(params.lastSuccessAt) !== undefined
+        ? { lastSuccessAt: toEpochMs(params.lastSuccessAt) }
+        : {}),
+      ...(params.lastError === null
+        ? { clearLastError: true }
+        : params.lastError !== undefined
+          ? { lastError: params.lastError.slice(0, 500) }
+          : {}),
+      ...(params.metadata !== undefined ? { metadata: params.metadata } : {}),
+    });
   }
 }

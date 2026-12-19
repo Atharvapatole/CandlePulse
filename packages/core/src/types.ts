@@ -16,7 +16,7 @@ export type NotificationChannel = "whatsapp" | "telegram";
 export type SystemComponent =
   | "binance_ws"
   | "market_worker"
-  | "firestore_db"
+  | "convex_db"
   | "whatsapp_api"
   | "telegram_api"
   | "dashboard_backend";

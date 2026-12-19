@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { requireAdmin, writeAuditLog } from "@/lib/firebase/auth";
-import { upsertAgentSettingsForUser } from "@/lib/firebase/firestore";
+import { api } from "@convex/_generated/api";
+import { requireAdmin } from "@/lib/convex/auth";
+import { fetchMutation } from "@/lib/convex/server";
 
 export const dynamic = "force-dynamic";
 
@@ -8,15 +9,10 @@ export async function POST(): Promise<Response> {
   const auth = await requireAdmin();
   if (!auth.ok) return auth.response;
 
-  await upsertAgentSettingsForUser(auth.ctx.userId, {
-    monitoringEnabled: true,
-  });
-
-  await writeAuditLog({
-    userId: auth.ctx.userId,
-    action: "RESUME_MONITORING",
-    resource: "agent_settings",
-  });
-
-  return NextResponse.json({ ok: true, monitoringEnabled: true });
+  const res = await fetchMutation(
+    api.settings.setMonitoringEnabled,
+    { enabled: true },
+    { token: auth.ctx.token }
+  );
+  return NextResponse.json(res);
 }

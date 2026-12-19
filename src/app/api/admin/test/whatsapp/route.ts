@@ -5,9 +5,8 @@ import {
   testWhatsAppConnection,
   type BreakoutSignal,
 } from "@candlepulse/core";
-import { getAppPublicUrl } from "@/lib/firebase/admin";
-import { requireAdmin, writeAuditLog } from "@/lib/firebase/auth";
-import { upsertSystemHealthDoc } from "@/lib/firebase/firestore";
+import { requireAdmin } from "@/lib/convex/auth";
+import { getAppPublicUrl } from "@/lib/convex/server";
 import {
   getDecryptedWhatsAppConfig,
   updateCredentialVerificationState,
@@ -58,20 +57,8 @@ export async function POST(request: Request): Promise<Response> {
       connected: result.ok,
       lastVerifiedAt: result.ok ? nowIso : undefined,
       lastError: result.ok ? null : (result.error ?? "Connection test failed"),
-    });
-
-    await upsertSystemHealthDoc({
-      component: "whatsapp_api",
-      status: result.ok ? "healthy" : "degraded",
-      lastSuccessAt: result.ok ? nowIso : undefined,
-      lastError: result.ok ? null : (result.error ?? "Connection test failed"),
-    });
-
-    await writeAuditLog({
-      userId: auth.ctx.userId,
-      action: "TEST_WHATSAPP_CONNECTION",
-      resource: "whatsapp",
-      metadata: { ok: result.ok },
+      auditAction: "TEST_WHATSAPP_CONNECTION",
+      auditMetadata: { ok: result.ok },
     });
 
     return NextResponse.json(result, { status: result.ok ? 200 : 400 });
@@ -106,20 +93,8 @@ export async function POST(request: Request): Promise<Response> {
     lastVerifiedAt: sendRes.ok ? nowIso : undefined,
     lastSuccessDeliveryAt: sendRes.ok ? nowIso : undefined,
     lastError: sendRes.ok ? null : (sendRes.errorMessage ?? "Test send failed"),
-  });
-
-  await upsertSystemHealthDoc({
-    component: "whatsapp_api",
-    status: sendRes.ok ? "healthy" : "degraded",
-    lastSuccessAt: sendRes.ok ? nowIso : undefined,
-    lastError: sendRes.ok ? null : (sendRes.errorMessage ?? "Test send failed"),
-  });
-
-  await writeAuditLog({
-    userId: auth.ctx.userId,
-    action: "SEND_TEST_WHATSAPP",
-    resource: "whatsapp",
-    metadata: { ok: sendRes.ok, messageId: sendRes.providerMessageId },
+    auditAction: "SEND_TEST_WHATSAPP",
+    auditMetadata: { ok: sendRes.ok, messageId: sendRes.providerMessageId },
   });
 
   return NextResponse.json(sendRes, { status: sendRes.ok ? 200 : 400 });

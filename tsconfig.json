@@ -20,6 +20,7 @@
     ],
     "paths": {
       "@/*": ["./src/*"],
+      "@convex/*": ["./convex/*"],
       "@candlepulse/core": ["./packages/core/src/index.ts"],
       "@candlepulse/core/client": ["./packages/core/src/client.ts"],
       "@candlepulse/core/*": ["./packages/core/src/*"]

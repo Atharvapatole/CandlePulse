@@ -1,29 +1,21 @@
 import crypto from "node:crypto";
-import { Timestamp } from "firebase-admin/firestore";
 import {
   formatTelegramAlertMessage,
   sendTelegramMessage,
   sha256Hex,
   verifyMetaSignature,
   type BreakoutSignal,
-  type DeliveryStatus,
   type SignalDirection,
 } from "@candlepulse/core";
+import { api } from "@convex/_generated/api";
+import type { Id } from "@convex/_generated/dataModel";
 import {
+  fetchMutation,
+  fetchQuery,
   getAppPublicUrl,
-  getFirebaseAdminFirestore,
-} from "./firebase/admin";
-import { FIRESTORE_COLLECTIONS } from "./firebase/auth";
-import {
-  createDeliveryIfAbsent,
-  deterministicWebhookDocId,
-  getAgentSettingsForUser,
-  timestampToIso,
-} from "./firebase/firestore";
-import {
-  getDecryptedTelegramConfig,
-  updateCredentialVerificationState,
-} from "./credentials";
+  getWorkerSecret,
+} from "./convex/server";
+import { getDecryptedTelegramConfig } from "./credentials";
 
 export interface MetaWebhookStatusItem {
   id: string;
@@ -77,7 +69,9 @@ export function extractMetaStatuses(payload: unknown): MetaWebhookStatusItem[] {
   return statuses;
 }
 
-export function mapMetaStatusToDeliveryStatus(metaStatus: string): DeliveryStatus {
+export function mapMetaStatusToDeliveryStatus(
+  metaStatus: string
+): "sent" | "delivered" | "read" | "failed" | "unknown" {
   switch (metaStatus.toLowerCase()) {
     case "sent":
       return "sent";
@@ -96,7 +90,6 @@ export async function processMetaWebhookPost(params: {
   rawBody: string;
   signatureHeader: string | null;
   appSecret: string;
-  ownerUserId?: string;
 }): Promise<{
   status: number;
   body: Record<string, unknown>;
@@ -117,7 +110,7 @@ export async function processMetaWebhookPost(params: {
     return { status: 400, body: { error: "Invalid JSON payload" } };
   }
 
-  const db = getFirebaseAdminFirestore();
+  const workerSecret = getWorkerSecret();
   const payloadHash = sha256Hex(params.rawBody);
   const statuses = extractMetaStatuses(parsedPayload);
 
@@ -126,159 +119,79 @@ export async function processMetaWebhookPost(params: {
       ? statuses.map((s) => `${s.id}:${s.status}:${s.timestamp ?? ""}`).join("|")
       : `payload:${payloadHash}`;
 
-  const webhookDocId = deterministicWebhookDocId("meta_whatsapp", externalEventId);
-  const webhookRef = db
-    .collection(FIRESTORE_COLLECTIONS.webhookEvents)
-    .doc(webhookDocId);
+  const result = await fetchMutation(api.worker.processWebhookStatuses, {
+    workerSecret,
+    provider: "meta_whatsapp",
+    externalEventId: externalEventId.slice(0, 255),
+    payloadHash,
+    statuses: statuses.map((st) => {
+      const errDetail = st.errors?.[0];
+      return {
+        providerMessageId: st.id,
+        mappedStatus: mapMetaStatusToDeliveryStatus(st.status),
+        ...(errDetail?.code !== undefined
+          ? { errorCode: String(errDetail.code) }
+          : {}),
+        ...(errDetail?.message || errDetail?.title
+          ? { errorMsg: errDetail.message || errDetail.title }
+          : {}),
+      };
+    }),
+  });
 
-  try {
-    await webhookRef.create({
-      provider: "meta_whatsapp",
-      externalEventId: externalEventId.slice(0, 255),
-      payloadHash,
-      processed: false,
-      receivedAt: Timestamp.now(),
-    });
-  } catch (err) {
-    const code = (err as { code?: number | string })?.code;
-    if (code === 6 || code === "already-exists") {
-      return { status: 200, body: { ok: true, deduplicated: true } };
-    }
-    throw err;
+  if (result.deduplicated) {
+    return { status: 200, body: { ok: true, deduplicated: true } };
   }
 
-  let updatedCount = 0;
   let fallbacksTriggered = 0;
+  for (const fb of result.fallbackAlertIds) {
+    fallbacksTriggered += 1;
+    const [tgDelId, ...reasonParts] = fb.reason.split("|");
+    const reason = reasonParts.join("|") || "Meta webhook reported failure";
 
-  for (const st of statuses) {
-    const mappedStatus = mapMetaStatusToDeliveryStatus(st.status);
-    const errDetail = st.errors?.[0];
-    const errorCode =
-      errDetail?.code !== undefined ? String(errDetail.code) : null;
-    const errorMsg = errDetail?.message || errDetail?.title || null;
-
-    const deliverySnap = await db
-      .collection(FIRESTORE_COLLECTIONS.deliveries)
-      .where("providerMessageId", "==", st.id)
-      .where("channel", "==", "whatsapp")
-      .limit(1)
-      .get();
-
-    if (deliverySnap.empty) continue;
-    const deliveryDoc = deliverySnap.docs[0];
-    const deliveryData = deliveryDoc.data() || {};
-
-    await deliveryDoc.ref.update({
-      status: mappedStatus,
-      errorCode,
-      lastError: errorMsg,
-      updatedAt: Timestamp.now(),
+    const alert = await fetchQuery(api.worker.getAlertForFallbackWebhook, {
+      workerSecret,
+      alertId: fb.alertId as Id<"alerts">,
     });
+    const { credentials } = await getDecryptedTelegramConfig(fb.ownerUserId);
+    if (!alert || !credentials) continue;
 
-    updatedCount += 1;
-    const deliveryOwner = String(
-      deliveryData.userId || params.ownerUserId || ""
-    );
+    const signal: BreakoutSignal = {
+      eventKey: alert.eventKey,
+      symbol: alert.symbol,
+      exchange: alert.exchange,
+      timeframe: alert.timeframe,
+      signal: alert.signal as SignalDirection,
+      price: alert.price,
+      previousHigh: alert.previousHigh,
+      previousLow: alert.previousLow,
+      candleOpenTime: alert.candleOpenTime,
+      referenceCandleOpenTime: alert.candleOpenTime - 3_600_000,
+      eventTime: alert.eventTime,
+    };
 
-    if (
-      (mappedStatus === "delivered" || mappedStatus === "read") &&
-      deliveryOwner
-    ) {
-      await updateCredentialVerificationState({
-        userId: deliveryOwner,
-        provider: "whatsapp",
-        connected: true,
-        lastSuccessDeliveryAt: new Date().toISOString(),
-        lastError: null,
-      }).catch(() => {});
-    }
+    const text = formatTelegramAlertMessage(signal, getAppPublicUrl(), reason);
+    const sendRes = await sendTelegramMessage({ credentials, text });
 
-    if (mappedStatus === "failed") {
-      const triggered = await triggerTelegramFallbackFromWebhook(
-        String(deliveryData.alertId),
-        deliveryOwner,
-        errorMsg || "Meta webhook reported WhatsApp delivery failure"
-      );
-      if (triggered) fallbacksTriggered += 1;
-    }
+    await fetchMutation(api.worker.updateDeliveryStatus, {
+      workerSecret,
+      id: tgDelId as Id<"notificationDeliveries">,
+      status: sendRes.ok ? "sent" : "failed",
+      attemptCount: 1,
+      ...(sendRes.providerMessageId
+        ? { providerMessageId: sendRes.providerMessageId }
+        : {}),
+      ...(sendRes.errorCode ? { errorCode: sendRes.errorCode } : {}),
+      ...(sendRes.errorMessage ? { lastError: sendRes.errorMessage } : {}),
+    });
   }
-
-  await webhookRef.update({ processed: true });
 
   return {
     status: 200,
     body: {
       ok: true,
-      updatedCount,
+      updatedCount: result.updatedCount,
       fallbacksTriggered,
     },
   };
-}
-
-async function triggerTelegramFallbackFromWebhook(
-  alertId: string,
-  ownerUserId: string,
-  reason: string
-): Promise<boolean> {
-  const db = getFirebaseAdminFirestore();
-
-  const { settings } = await getAgentSettingsForUser(ownerUserId || undefined);
-  if (!settings.telegramEnabled) {
-    return false;
-  }
-
-  const { created, deliveryId } = await createDeliveryIfAbsent({
-    userId: ownerUserId || "system",
-    alertId,
-    channel: "telegram",
-    isFallback: true,
-    fallbackReason: reason,
-  });
-
-  if (!created) return false;
-
-  const alertSnap = await db
-    .collection(FIRESTORE_COLLECTIONS.alerts)
-    .doc(alertId)
-    .get();
-  const { credentials } = await getDecryptedTelegramConfig(
-    ownerUserId || undefined
-  );
-  if (!alertSnap.exists || !credentials) return true;
-
-  const a = alertSnap.data() || {};
-  const candleOpenIso = timestampToIso(a.candleOpenTime) || new Date().toISOString();
-  const eventIso = timestampToIso(a.eventTime) || new Date().toISOString();
-
-  const signal: BreakoutSignal = {
-    eventKey: String(a.eventKey),
-    symbol: String(a.symbol),
-    exchange: String(a.exchange),
-    timeframe: String(a.timeframe),
-    signal: a.signal as SignalDirection,
-    price: Number(a.price),
-    previousHigh: Number(a.previousHigh),
-    previousLow: Number(a.previousLow),
-    candleOpenTime: new Date(candleOpenIso).getTime(),
-    referenceCandleOpenTime:
-      new Date(candleOpenIso).getTime() - 3_600_000,
-    eventTime: new Date(eventIso).getTime(),
-  };
-
-  const text = formatTelegramAlertMessage(signal, getAppPublicUrl(), reason);
-  const res = await sendTelegramMessage({ credentials, text });
-
-  await db
-    .collection(FIRESTORE_COLLECTIONS.deliveries)
-    .doc(deliveryId)
-    .update({
-      status: res.ok ? "sent" : "failed",
-      attemptCount: 1,
-      providerMessageId: res.providerMessageId ?? null,
-      errorCode: res.errorCode ?? null,
-      lastError: res.errorMessage ?? null,
-      updatedAt: Timestamp.now(),
-    });
-
-  return true;
 }

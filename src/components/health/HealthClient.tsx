@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "convex/react";
 import { DateTime } from "luxon";
 import {
   Activity,
@@ -11,9 +12,13 @@ import {
   Server,
   Wifi,
 } from "lucide-react";
-import { subscribeToDashboardRealtime } from "@/lib/firebase/realtime";
+import { evaluateTradingSchedule } from "@candlepulse/core/client";
+import { api } from "@convex/_generated/api";
 import { DashboardHeader } from "@/components/dashboard/Header";
-import type { DashboardMarketPayload } from "@/components/dashboard/types";
+import type {
+  DashboardMarketPayload,
+  SystemHealthRow,
+} from "@/components/dashboard/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,9 +49,9 @@ const COMPONENT_META: Record<
     subtitle: "Persistent Node.js candle & breakout engine",
     icon: Activity,
   },
-  firestore_db: {
-    title: "Cloud Firestore & Realtime",
-    subtitle: "Primary NoSQL database, Security Rules & snapshot listeners",
+  convex_db: {
+    title: "Convex Database & Reactive Sync",
+    subtitle: "Primary database, server functions & realtime queries",
     icon: Database,
   },
   whatsapp_api: {
@@ -66,6 +71,8 @@ const COMPONENT_META: Record<
   },
 };
 
+const WORKER_HEARTBEAT_STALE_MS = 45_000;
+
 function fmtIst(iso: string | null | undefined): string {
   if (!iso) return "Never";
   return `${DateTime.fromISO(iso).setZone("Asia/Kolkata").toFormat(
@@ -78,35 +85,59 @@ export function HealthClient({
   userRole,
   initialMarket,
 }: HealthClientProps) {
-  const [market, setMarket] = useState<DashboardMarketPayload>(initialMarket);
+  const liveHealth = useQuery(api.health.getSystemHealth);
+  const liveSettings = useQuery(api.settings.getAgentSettings);
+  const [nowMs, setNowMs] = useState<number>(initialMarket.serverTimeMs);
   const [refreshing, setRefreshing] = useState(false);
 
-  const refresh = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      const res = await fetch("/api/dashboard/market", { cache: "no-store" });
-      if (res.ok) setMarket(await res.json());
-    } finally {
-      setRefreshing(false);
-    }
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    const unsubscribe = subscribeToDashboardRealtime({
-      onHealthEvent: () => void refresh(),
+  const market = useMemo<DashboardMarketPayload>(() => {
+    const settings = liveSettings ?? initialMarket.settings;
+    const rawHealth = (liveHealth ?? initialMarket.systemHealth) as SystemHealthRow[];
+    const normalized = rawHealth.map((row) => {
+      if (row.component === "market_worker" || row.component === "binance_ws") {
+        const hb = row.last_heartbeat
+          ? new Date(row.last_heartbeat).getTime()
+          : 0;
+        const isStale = !hb || nowMs - hb > WORKER_HEARTBEAT_STALE_MS;
+        if (isStale) {
+          return { ...row, effective_status: "offline" as const, is_stale: true };
+        }
+      }
+      return row;
     });
 
-    const timer = setInterval(() => void refresh(), 15_000);
-    return () => {
-      clearInterval(timer);
-      unsubscribe();
+    const workerHealth = normalized.find((h) => h.component === "market_worker");
+    const workerOnline = workerHealth?.effective_status === "healthy";
+
+    return {
+      settings,
+      schedule: evaluateTradingSchedule(nowMs, settings),
+      workerOnline,
+      telemetry: workerOnline
+        ? ((workerHealth?.metadata as unknown as DashboardMarketPayload["telemetry"]) ??
+            null)
+        : null,
+      systemHealth: normalized,
+      serverTimeMs: nowMs,
     };
-  }, [refresh]);
+  }, [liveHealth, liveSettings, initialMarket, nowMs]);
+
+  async function manualRefresh() {
+    setRefreshing(true);
+    setNowMs(Date.now());
+    await new Promise((r) => setTimeout(r, 250));
+    setRefreshing(false);
+  }
 
   const order = [
     "binance_ws",
     "market_worker",
-    "firestore_db",
+    "convex_db",
     "whatsapp_api",
     "telegram_api",
     "dashboard_backend",
@@ -133,15 +164,15 @@ export function HealthClient({
               System & Connection Health
             </h1>
             <p className="text-xs text-slate-400">
-              Live status across market data, persistent worker, database, and
-              notification providers. Worker status flips to OFFLINE if
+              Reactive Convex status across market data, persistent worker,
+              database, and notification providers. Worker flips to OFFLINE if
               heartbeats stop for &gt;45s.
             </p>
           </div>
           <Button
             size="sm"
             variant="outline"
-            onClick={() => void refresh()}
+            onClick={() => void manualRefresh()}
             disabled={refreshing}
           >
             <RefreshCw

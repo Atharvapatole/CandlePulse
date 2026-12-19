@@ -184,7 +184,7 @@ export function SettingsClient({
       if (!res.ok) throw new Error(json.error || "Failed to save settings");
       setSettingsForm(payload);
       setMarket((m) => ({ ...m, settings: payload }));
-      setFeedback({ type: "success", message: "Settings saved to Cloud Firestore." });
+      setFeedback({ type: "success", message: "Settings saved to Convex." });
     } catch (err) {
       setFeedback({
         type: "error",
@@ -1278,8 +1278,7 @@ export function SettingsClient({
                       </div>
                       <div className="text-slate-400">
                         WhatsApp &amp; Telegram tokens are encrypted before
-                        writing to Cloud Firestore using <code>APP_ENCRYPTION_KEY</code>
-                        .
+                        writing to Convex using <code>APP_ENCRYPTION_KEY</code>.
                       </div>
                     </div>
                   </div>

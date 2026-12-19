@@ -16,7 +16,11 @@ export async function GET(request: Request): Promise<Response> {
 
   try {
     const { credentials } = await getDecryptedWhatsAppConfig();
-    if (!credentials?.webhookVerifyToken) {
+    const expectedToken =
+      credentials?.webhookVerifyToken ||
+      process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() ||
+      "";
+    if (!expectedToken) {
       return new Response("Webhook verify token not configured", { status: 403 });
     }
 
@@ -24,7 +28,7 @@ export async function GET(request: Request): Promise<Response> {
       mode,
       verifyToken,
       challenge,
-      expectedVerifyToken: credentials.webhookVerifyToken,
+      expectedVerifyToken: expectedToken,
     });
 
     if (!result.ok || !result.challenge) {
@@ -51,8 +55,10 @@ export async function POST(request: Request): Promise<Response> {
   const signatureHeader = request.headers.get("x-hub-signature-256");
 
   try {
-    const { credentials, row } = await getDecryptedWhatsAppConfig();
-    if (!credentials?.appSecret) {
+    const { credentials } = await getDecryptedWhatsAppConfig();
+    const appSecret =
+      credentials?.appSecret || process.env.WHATSAPP_APP_SECRET?.trim() || "";
+    if (!appSecret) {
       return NextResponse.json(
         { error: "Meta App Secret is not configured" },
         { status: 401 }
@@ -62,8 +68,7 @@ export async function POST(request: Request): Promise<Response> {
     const result = await processMetaWebhookPost({
       rawBody,
       signatureHeader,
-      appSecret: credentials.appSecret,
-      ownerUserId: row?.userId,
+      appSecret,
     });
 
     return NextResponse.json(result.body, { status: result.status });

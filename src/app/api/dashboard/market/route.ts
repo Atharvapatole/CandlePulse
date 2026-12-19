@@ -1,54 +1,24 @@
 import { NextResponse } from "next/server";
 import { evaluateTradingSchedule } from "@candlepulse/core";
-import { requireUser } from "@/lib/firebase/auth";
-import {
-  getAgentSettingsForUser,
-  listSystemHealthDocs,
-} from "@/lib/firebase/firestore";
+import { api } from "@convex/_generated/api";
+import { requireUser } from "@/lib/convex/auth";
+import { fetchQuery } from "@/lib/convex/server";
 
 export const dynamic = "force-dynamic";
-
-const WORKER_HEARTBEAT_STALE_MS = 45_000;
 
 export async function GET(): Promise<Response> {
   const auth = await requireUser();
   if (!auth.ok) return auth.response;
 
-  const [{ settings }, healthDocs] = await Promise.all([
-    getAgentSettingsForUser(auth.ctx.userId),
-    listSystemHealthDocs(),
+  const [settings, systemHealth] = await Promise.all([
+    fetchQuery(api.settings.getAgentSettings, {}, { token: auth.ctx.token }),
+    fetchQuery(api.health.getSystemHealth, {}, { token: auth.ctx.token }),
   ]);
 
   const nowMs = Date.now();
   const schedule = evaluateTradingSchedule(nowMs, settings);
 
-  const normalizedHealth = healthDocs.map((doc) => {
-    let effectiveStatus = doc.status;
-    let isStale = false;
-
-    if (doc.component === "market_worker" || doc.component === "binance_ws") {
-      const hb = doc.lastHeartbeat ? new Date(doc.lastHeartbeat).getTime() : 0;
-      isStale = !hb || nowMs - hb > WORKER_HEARTBEAT_STALE_MS;
-      if (isStale) {
-        effectiveStatus = "offline";
-      }
-    }
-
-    return {
-      id: doc.id,
-      component: doc.component,
-      status: doc.status,
-      effective_status: effectiveStatus,
-      is_stale: isStale,
-      last_heartbeat: doc.lastHeartbeat,
-      last_success_at: doc.lastSuccessAt,
-      last_error: doc.lastError,
-      metadata: doc.metadata,
-      updated_at: doc.updatedAt,
-    };
-  });
-
-  const workerHealth = normalizedHealth.find(
+  const workerHealth = systemHealth.find(
     (h) => h.component === "market_worker"
   );
   const workerOnline = workerHealth?.effective_status === "healthy";
@@ -58,7 +28,7 @@ export async function GET(): Promise<Response> {
     schedule,
     workerOnline,
     telemetry: workerOnline ? (workerHealth?.metadata ?? null) : null,
-    systemHealth: normalizedHealth,
+    systemHealth,
     serverTimeMs: nowMs,
   });
 }

@@ -74,8 +74,8 @@ export function LiveAlertsFeed({
         <div>
           <CardTitle className="text-base">Live Breakout Alert Feed</CardTitle>
           <CardDescription>
-            Updated in real time via Cloud Firestore listeners. Duplicate signals are
-            blocked by unique candle event keys.
+            Updated in real time via Convex reactive subscriptions. Duplicate
+            signals are blocked by atomic candle event keys.
           </CardDescription>
         </div>
         <Badge variant="info">{alerts.length} recent</Badge>

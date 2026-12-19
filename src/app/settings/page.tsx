@@ -1,11 +1,8 @@
 import { redirect } from "next/navigation";
 import { evaluateTradingSchedule } from "@candlepulse/core";
-import { getAppPublicUrl } from "@/lib/firebase/admin";
-import { getAuthenticatedContext } from "@/lib/firebase/auth";
-import {
-  getAgentSettingsForUser,
-  listSystemHealthDocs,
-} from "@/lib/firebase/firestore";
+import { api } from "@convex/_generated/api";
+import { getAuthenticatedContext } from "@/lib/convex/auth";
+import { fetchQuery, getAppPublicUrl } from "@/lib/convex/server";
 import {
   buildMaskedTelegramSummary,
   buildMaskedWhatsAppSummary,
@@ -13,23 +10,18 @@ import {
   getDecryptedWhatsAppConfig,
 } from "@/lib/credentials";
 import { SettingsClient } from "@/components/settings/SettingsClient";
-import type {
-  DashboardMarketPayload,
-  SystemHealthRow,
-} from "@/components/dashboard/types";
+import type { DashboardMarketPayload } from "@/components/dashboard/types";
 
 export const dynamic = "force-dynamic";
-
-const WORKER_HEARTBEAT_STALE_MS = 45_000;
 
 export default async function SettingsPage() {
   const ctx = await getAuthenticatedContext();
   if (!ctx) redirect("/login");
 
   const nowMs = Date.now();
-  const [{ settings }, healthDocs, wa, tg] = await Promise.all([
-    getAgentSettingsForUser(ctx.userId),
-    listSystemHealthDocs(),
+  const [settings, systemHealth, wa, tg] = await Promise.all([
+    fetchQuery(api.settings.getAgentSettings, {}, { token: ctx.token }),
+    fetchQuery(api.health.getSystemHealth, {}, { token: ctx.token }),
     ctx.role === "admin"
       ? getDecryptedWhatsAppConfig(ctx.userId)
       : Promise.resolve({ connected: false, credentials: null, row: null }),
@@ -39,33 +31,7 @@ export default async function SettingsPage() {
   ]);
 
   const schedule = evaluateTradingSchedule(nowMs, settings);
-  const normalizedHealth: SystemHealthRow[] = healthDocs.map((doc) => {
-    let effectiveStatus = doc.status;
-    let isStale = false;
-
-    if (doc.component === "market_worker" || doc.component === "binance_ws") {
-      const hb = doc.lastHeartbeat ? new Date(doc.lastHeartbeat).getTime() : 0;
-      isStale = !hb || nowMs - hb > WORKER_HEARTBEAT_STALE_MS;
-      if (isStale) {
-        effectiveStatus = "offline";
-      }
-    }
-
-    return {
-      id: doc.id,
-      component: doc.component,
-      status: doc.status,
-      effective_status: effectiveStatus,
-      is_stale: isStale,
-      last_heartbeat: doc.lastHeartbeat,
-      last_success_at: doc.lastSuccessAt,
-      last_error: doc.lastError,
-      metadata: doc.metadata,
-      updated_at: doc.updatedAt,
-    };
-  });
-
-  const workerHealth = normalizedHealth.find(
+  const workerHealth = systemHealth.find(
     (h) => h.component === "market_worker"
   );
   const workerOnline = workerHealth?.effective_status === "healthy";
@@ -77,7 +43,7 @@ export default async function SettingsPage() {
     telemetry: workerOnline
       ? (workerHealth?.metadata as unknown as DashboardMarketPayload["telemetry"])
       : null,
-    systemHealth: normalizedHealth,
+    systemHealth,
     serverTimeMs: nowMs,
   };
 
