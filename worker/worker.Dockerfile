@@ -1,6 +1,6 @@
-# Persistent Market Worker Dockerfile
+# Persistent Market Worker Dockerfile (for standalone VM / Docker deployment, NOT Vercel)
 # Build from repository root:
-#   docker build -f worker/Dockerfile -t candlepulse-worker .
+#   docker build -f worker/worker.Dockerfile -t candlepulse-worker .
 
 FROM node:22-alpine AS builder
 WORKDIR /app

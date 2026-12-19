@@ -1,0 +1,4 @@
+worker/Dockerfile
+worker/worker.Dockerfile
+docker-compose.yml
+.dockerignore

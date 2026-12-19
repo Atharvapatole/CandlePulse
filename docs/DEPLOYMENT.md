@@ -51,7 +51,7 @@ CandlePulse uses **Convex** as its sole database, backend function engine, real-
 ## 2. Fresh Vercel Deployment (Next.js Dashboard + API + Meta Webhook)
 
 1. Push the updated repository to GitHub (`main` branch).
-2. In **Vercel**, create a **New Project** and import your GitHub repository (`Framework Preset: Next.js`, Root Directory: `.`, Build Command: `npm run build` or `npx convex deploy --cmd 'npm run build'` if deploying Convex from Vercel).
+2. In **Vercel**, create a **New Project** and import your GitHub repository (`Framework Preset: Next.js`, **Root Directory**: `.` — never `worker`, Build Command: `npm run build` or `npx convex deploy --cmd 'npm run build'` if deploying Convex from Vercel). CandlePulse includes `vercel.json` and `.vercelignore` so Vercel deploys only the Next.js app (never the persistent worker container).
 3. Configure these **Environment Variables** in Vercel:
    - `NEXT_PUBLIC_CONVEX_URL` — your production Convex URL (e.g. `https://<deployment>.convex.cloud`)
    - `NEXT_PUBLIC_APP_URL` — your new Vercel production URL (e.g. `https://candlepulse-xxx.vercel.app`)
